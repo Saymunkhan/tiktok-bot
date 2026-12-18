@@ -18,6 +18,8 @@ BOT_NAME = "ST UPLOADER"
 GIST_ID = os.environ.get("GIST_ID", "")
 GIST_TOKEN = os.environ.get("GIST_TOKEN", "")
 GIST_FILENAME = "users.json"
+
+ZERNIO_BASE = "https://zernio.com/api/v1"
 # ==========================================
 
 logging.basicConfig(
@@ -68,6 +70,74 @@ def save_users():
         requests.patch(f"https://api.github.com/gists/{GIST_ID}", headers=gist_headers(), json=payload, timeout=10)
     except Exception as e:
         logging.error(f"Gist save error: {e}")
+
+# ---------------- ZERNIO API ----------------
+def zernio_headers(api_key):
+    return {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json"
+    }
+
+def zernio_list_accounts(api_key):
+    """Zernio থেকে সংযুক্ত TikTok অ্যাকাউন্টের তালিকা আনো"""
+    try:
+        r = requests.get(
+            f"{ZERNIO_BASE}/accounts",
+            headers=zernio_headers(api_key),
+            params={"platform": "tiktok"},
+            timeout=15
+        )
+        if r.status_code == 200:
+            data = r.json()
+            accounts = data.get("accounts", [])
+            return accounts, None
+        else:
+            return None, f"HTTP {r.status_code}: {r.text[:200]}"
+    except Exception as e:
+        return None, str(e)
+
+def zernio_upload_media(api_key, file_bytes, filename, content_type):
+    """Zernio-তে মিডিয়া ফাইল আপলোড করো"""
+    try:
+        r = requests.post(
+            f"{ZERNIO_BASE}/media",
+            headers={"Authorization": f"Bearer {api_key}"},
+            files={"file": (filename, file_bytes, content_type)},
+            timeout=60
+        )
+        if r.status_code in (200, 201):
+            data = r.json()
+            return data.get("url") or data.get("publicUrl") or data.get("mediaUrl"), None
+        else:
+            return None, f"HTTP {r.status_code}: {r.text[:200]}"
+    except Exception as e:
+        return None, str(e)
+
+def zernio_create_post(api_key, caption, media_url, account_id):
+    """Zernio-তে TikTok পোস্ট তৈরি করো"""
+    try:
+        payload = {
+            "content": caption or "",
+            "platforms": [
+                {"platform": "tiktok", "accountId": account_id}
+            ],
+            "mediaItems": [
+                {"type": "video", "url": media_url}
+            ],
+            "publishNow": True
+        }
+        r = requests.post(
+            f"{ZERNIO_BASE}/posts",
+            headers=zernio_headers(api_key),
+            json=payload,
+            timeout=60
+        )
+        if r.status_code in (200, 201):
+            return r.json(), None
+        else:
+            return None, f"HTTP {r.status_code}: {r.text[:200]}"
+    except Exception as e:
+        return None, str(e)
 
 # ---------------- কীবোর্ড ----------------
 def main_menu():
@@ -149,7 +219,9 @@ def get_user(user_id, first_name):
             "awaiting_api": False,
             "awaiting_caption": False,
             "pending_file_id": None,
-            "pending_file_type": None
+            "pending_file_type": None,
+            "connected_accounts": [],
+            "default_account": None
         }
         save_users()
     return users[user_id]
@@ -186,14 +258,16 @@ def build_main_text(user_tg, user, is_owner_flag=False):
             f"🎬 TT : {BOT_NAME}\nPremium TikTok publishing panel\n\n"
             f"Welcome back, {user_tg.first_name} 👋\n\n"
             "🔐 Access: OWNER (LIFETIME)\n💎 Plan: OWNER\n⏳ Remaining: ∞\n"
-            "🔌 API & Account: SETUP REQUIRED\n\nSelect an action below.\n\n"
+            f"🔌 API & Account: {'READY' if user.get('api_key') else 'SETUP REQUIRED'}\n\n"
+            "Select an action below.\n\n"
             f"👤 Owner: {OWNER_USERNAME}"
         )
     return (
         f"🎬 TT : {BOT_NAME}\nPremium TikTok publishing panel\n\n"
         f"Welcome back, {user_tg.first_name} 👋\n\n"
         f"🔐 Access: ACTIVE\n💎 Plan: {user['plan']}\n⏳ Remaining: {remaining_text(user)}\n"
-        "🔌 API & Account: SETUP REQUIRED\n\nSelect an action below.\n\n"
+        f"🔌 API & Account: {'READY' if user.get('api_key') else 'SETUP REQUIRED'}\n\n"
+        "Select an action below.\n\n"
         f"👤 Owner: {OWNER_USERNAME}"
     )
 
@@ -291,13 +365,18 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "api_account":
         key_status = user["api_key"] if user["api_key"] else "NOT SET"
         anti = "ON" if user["anti_lag"] else "OFF"
+        accounts = user.get("connected_accounts", [])
+        acc_lines = ""
+        for a in accounts:
+            acc_lines += f"\n• {a.get('username', 'Unknown')} ({a.get('_id', '')[:8]}...)"
+        if not acc_lines:
+            acc_lines = "\nNo accounts connected. Set your Zernio API Key to load connected accounts."
         text = (
             "🔌 API & Account Settings\n\n"
             f"🔑 API Key: {key_status}\n⚡ Anti Lag Upload: {anti}\n"
             "ON = apply automatically; OFF = ask during upload.\n\n"
             f"🎯 Default TikTok Account: {user.get('default_account') or 'Not set'}\n\n"
-            f"📱 Connected TikTok Accounts ({user.get('connected', 0)})\n"
-            "Set your Zernio API Key to load connected accounts."
+            f"📱 Connected TikTok Accounts ({len(accounts)}){acc_lines}"
         )
         await query.edit_message_text(text, reply_markup=api_menu())
 
@@ -310,13 +389,18 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         save_users()
         key_status = user["api_key"] if user["api_key"] else "NOT SET"
         anti = "ON" if user["anti_lag"] else "OFF"
+        accounts = user.get("connected_accounts", [])
+        acc_lines = ""
+        for a in accounts:
+            acc_lines += f"\n• {a.get('username', 'Unknown')} ({a.get('_id', '')[:8]}...)"
+        if not acc_lines:
+            acc_lines = "\nNo accounts connected. Set your Zernio API Key to load connected accounts."
         text = (
             "🔌 API & Account Settings\n\n"
             f"🔑 API Key: {key_status}\n⚡ Anti Lag Upload: {anti}\n"
             "ON = apply automatically; OFF = ask during upload.\n\n"
             f"🎯 Default TikTok Account: {user.get('default_account') or 'Not set'}\n\n"
-            f"📱 Connected TikTok Accounts ({user.get('connected', 0)})\n"
-            "Set your Zernio API Key to load connected accounts."
+            f"📱 Connected TikTok Accounts ({len(accounts)}){acc_lines}"
         )
         await query.edit_message_text(text, reply_markup=api_menu())
 
@@ -324,7 +408,16 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not user["api_key"]:
             await query.message.reply_text("❌ API Key সেট করা নেই।")
         else:
-            await query.message.reply_text("🧪 Testing connection... API Key ফরম্যাট ঠিক আছে।")
+            await query.message.reply_text("🧪 Testing connection...")
+            accounts, err = zernio_list_accounts(user["api_key"])
+            if err:
+                await query.message.reply_text(f"❌ Connection failed: {err}")
+            else:
+                user["connected_accounts"] = accounts
+                save_users()
+                await query.message.reply_text(
+                    f"✅ Connection OK!\n\n📱 Connected TikTok Accounts: {len(accounts)}"
+                )
 
     elif data == "back_main":
         text = build_main_text(query.from_user, user, is_owner_flag=is_owner(uid))
@@ -338,7 +431,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "help":
         await query.edit_message_text(
-            "❓ Help & Guide\n\n1. Upload Video/Photo থেকে ফাইল পাঠান।\n2. Caption দিন অথবা Skip Caption চাপুন।\n3. API Key না থাকলে API & Account থেকে সেট করুন।\n4. আপলোড সম্পন্ন হবে।",
+            "❓ Help & Guide\n\n1. API & Account → Set API Key দিন।\n2. Test Connection ক্লিক করুন।\n3. Upload Video/Photo থেকে ফাইল পাঠান।\n4. Caption দিন অথবা Skip Caption চাপুন।",
             reply_markup=back_menu()
         )
 
@@ -348,7 +441,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "upload_photo":
         await query.edit_message_text("🖼️ Upload Photo\n\nঅনুগ্রহ করে আপনার ছবি ফাইলটি পাঠান।", reply_markup=back_menu())
 
-    # ---- ক্যাপশন স্কিপ করলে আগে API চেক, তারপর আপলোড ----
     elif data == "skip_caption":
         if not user.get("pending_file_id"):
             await query.edit_message_text("❌ কোনো ফাইল পাওয়া যায়নি। আগে ভিডিও/ছবি পাঠান।", reply_markup=back_menu())
@@ -428,14 +520,64 @@ async def perform_upload(message, user, caption=""):
             reply_markup=no_api_menu()
         )
         return
+
+    # অ্যাকাউন্ট লোড করো
+    accounts, err = zernio_list_accounts(api_key)
+    if err:
+        await message.reply_text(f"❌ Failed to load TikTok accounts: {err}")
+        return
+    if not accounts:
+        await message.reply_text("❌ No TikTok account connected. Connect a TikTok account in Zernio first.")
+        return
+
+    # ডিফল্ট অ্যাকাউন্ট নির্বাচন
+    default_acc = user.get("default_account")
+    account_id = None
+    if default_acc:
+        for a in accounts:
+            if a.get("_id") == default_acc:
+                account_id = default_acc
+                break
+    if not account_id:
+        account_id = accounts[0].get("_id")
+        user["default_account"] = account_id
+        user["connected_accounts"] = accounts
+        save_users()
+
+    await message.reply_text("⏳ Zernio-তে মিডিয়া আপলোড হচ্ছে...")
+
+    # মিডিয়া ফাইল ডাউনলোড ও আপলোড
+    file_id = user.get("pending_file_id")
+    file_type = user.get("pending_file_type")
+    try:
+        tg_file = await message.bot.get_file(file_id)
+        file_bytes = await tg_file.download_as_bytearray()
+        filename = f"upload.{'mp4' if file_type == 'video' else 'jpg'}"
+        content_type = "video/mp4" if file_type == "video" else "image/jpeg"
+
+        media_url, media_err = zernio_upload_media(api_key, bytes(file_bytes), filename, content_type)
+        if media_err:
+            await message.reply_text(f"❌ Media upload failed: {media_err}")
+            return
+    except Exception as e:
+        await message.reply_text(f"❌ File download failed: {e}")
+        return
+
+    await message.reply_text("⏳ TikTok-এ পোস্ট তৈরি হচ্ছে...")
+
+    # পোস্ট তৈরি
+    result, post_err = zernio_create_post(api_key, caption, media_url, account_id)
+    if post_err:
+        await message.reply_text(f"❌ Post creation failed: {post_err}")
+        return
+
     await message.reply_text(
-        f"✅ আপলোড রিকোয়েস্ট পাঠানো হয়েছে!\n\n"
-        f"📝 Caption: {caption if caption else '(খালি)'}\n"
-        f"🔑 API Key: {api_key[:8]}...\n\n"
-        "⚠️ আসল আপলোডের জন্য Zernio API এন্ডপয়েন্ট যুক্ত করতে হবে।"
+        f"✅ Successfully posted to TikTok!\n\n"
+        f"📝 Caption: {caption if caption else '(empty)'}\n"
+        f"📱 Account: {accounts[0].get('username', 'TikTok')}"
     )
 
-# ---------------- মিডিয়া হ্যান্ডলার ----------------
+# ---------------- মিডিয়া ----------------
 async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     user = get_user(uid, update.effective_user.first_name)
@@ -447,7 +589,6 @@ async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # এখানে API চেক করা হবে না — আগে ফাইল নেবে, তারপর ক্যাপশন চাইবে
     file_id = None
     file_type = None
     if update.message.video:
@@ -472,7 +613,7 @@ async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_markup=caption_menu()
     )
 
-# ---------------- মেসেজ হ্যান্ডলার ----------------
+# ---------------- মেসেজ ----------------
 async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     user = get_user(uid, update.effective_user.first_name)
@@ -485,16 +626,31 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if user.get("awaiting_api"):
-        user["api_key"] = update.message.text.strip()
+        api_key = update.message.text.strip()
+        user["api_key"] = api_key
         user["awaiting_api"] = False
         save_users()
-        await update.message.reply_text(f"✅ API Key সেভ হয়েছে!\n\n🔑 {user['api_key']}", reply_markup=back_menu())
+
+        # API Key সেট করার সাথে সাথে অ্যাকাউন্ট লোড করো
+        accounts, err = zernio_list_accounts(api_key)
+        if err:
+            await update.message.reply_text(
+                f"⚠️ API Key সেভ হয়েছে, কিন্তু সংযোগ যাচাই করা যায়নি:\n{err}\n\n"
+                "API & Account থেকে Test Connection ক্লিক করুন।",
+                reply_markup=back_menu()
+            )
+        else:
+            user["connected_accounts"] = accounts
+            save_users()
+            await update.message.reply_text(
+                f"✅ API Key সেভ হয়েছে!\n\n📱 Connected TikTok Accounts: {len(accounts)}",
+                reply_markup=back_menu()
+            )
         return
 
     if user.get("awaiting_caption"):
         caption = update.message.text.strip()
         user["awaiting_caption"] = False
-        # ক্যাপশন নেওয়ার পর API Key চেক
         if not user.get("api_key"):
             await update.message.reply_text(
                 "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
