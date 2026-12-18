@@ -201,6 +201,14 @@ def no_access_menu():
         ]
     ])
 
+def test_result_menu():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("🔧 API & Account", callback_data="api_account"),
+            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main")
+        ]
+    ])
+
 # ---------------- হেল্পার ----------------
 def get_user(user_id, first_name):
     if user_id not in users:
@@ -402,16 +410,19 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "test_conn":
         if not user["api_key"]:
-            await query.message.reply_text("❌ API Key সেট করা নেই।")
+            await query.edit_message_text("❌ API Key সেট করা নেই।", reply_markup=test_result_menu())
         else:
-            await query.message.reply_text("🧪 Testing connection...")
+            await query.edit_message_text("🧪 Testing connection...")
             accounts, err = zernio_list_accounts(user["api_key"])
             if err:
-                await query.message.reply_text(f"❌ Connection failed: {err}")
+                await query.edit_message_text(f"❌ Connection failed: {err}", reply_markup=test_result_menu())
             else:
                 user["connected_accounts"] = accounts
                 save_users()
-                await query.message.reply_text(f"✅ Connection OK!\n\n📱 Connected TikTok Accounts: {len(accounts)}")
+                await query.edit_message_text(
+                    f"✅ Connection OK!\n\n📱 Connected TikTok Accounts: {len(accounts)}",
+                    reply_markup=test_result_menu()
+                )
 
     elif data == "back_main":
         text = build_main_text(query.from_user, user, is_owner_flag=is_owner(uid))
