@@ -128,84 +128,110 @@ def zernio_create_post(api_key, caption, media_url, account_id):
     except Exception as e:
         return None, str(e)
 
-# ---------------- কীবোর্ড ----------------
+# ---------------- কীবোর্ড (প্রিমিয়াম মডার্ন) ----------------
 def main_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🎥 Upload Video", callback_data="upload_video"),
-            InlineKeyboardButton("🖼️ Upload Photo", callback_data="upload_photo")
+            InlineKeyboardButton("🎬  Upload Video", callback_data="upload_video"),
+            InlineKeyboardButton("🖼️  Upload Photo", callback_data="upload_photo")
         ],
         [
-            InlineKeyboardButton("🔧 API & Account", callback_data="api_account"),
-            InlineKeyboardButton("📊 My Status", callback_data="my_status")
+            InlineKeyboardButton("🔐  API & Account", callback_data="api_account"),
+            InlineKeyboardButton("📊  My Status", callback_data="my_status")
         ],
-        [InlineKeyboardButton("❓ Help & Guide", callback_data="help")]
+        [InlineKeyboardButton("❓  Help & Guide", callback_data="help")]
     ])
 
 def api_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("➕ Set API Key", callback_data="set_api"),
-            InlineKeyboardButton("🧪 Test Connection", callback_data="test_conn")
+            InlineKeyboardButton("🔑  Set API Key", callback_data="set_api"),
+            InlineKeyboardButton("🧪  Test Connection", callback_data="test_conn")
         ],
-        [InlineKeyboardButton("⚡ Anti Lag: OFF", callback_data="toggle_anti")],
+        [InlineKeyboardButton("⚡  Anti Lag: OFF", callback_data="toggle_anti")],
         [
-            InlineKeyboardButton("⬅️ Back", callback_data="back_main"),
-            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main")
+            InlineKeyboardButton("◀️  Back", callback_data="back_main"),
+            InlineKeyboardButton("🏠  Main Menu", callback_data="back_main")
         ],
-        [InlineKeyboardButton("❌ Cancel", callback_data="cancel")]
+        [InlineKeyboardButton("✖️  Cancel", callback_data="cancel")]
     ])
 
 def set_api_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("❌ Cancel", callback_data="cancel"),
-            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main")
+            InlineKeyboardButton("✖️  Cancel", callback_data="cancel"),
+            InlineKeyboardButton("🏠  Main Menu", callback_data="back_main")
         ],
-        [InlineKeyboardButton("⬅️ Back", callback_data="api_account")]
+        [InlineKeyboardButton("◀️  Back", callback_data="api_account")]
     ])
 
 def no_api_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🔧 API & Account", callback_data="api_account"),
-            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main")
+            InlineKeyboardButton("🔐  API & Account", callback_data="api_account"),
+            InlineKeyboardButton("🏠  Main Menu", callback_data="back_main")
         ]
     ])
 
 def caption_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("⏭️ Skip Caption", callback_data="skip_caption"),
-            InlineKeyboardButton("❌ Cancel", callback_data="cancel")
+            InlineKeyboardButton("⏭️  Skip Caption", callback_data="skip_caption"),
+            InlineKeyboardButton("✖️  Cancel", callback_data="cancel")
         ],
         [
-            InlineKeyboardButton("⬅️ Back", callback_data="back_main"),
-            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main")
+            InlineKeyboardButton("◀️  Back", callback_data="back_main"),
+            InlineKeyboardButton("🏠  Main Menu", callback_data="back_main")
         ]
     ])
 
 def back_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("⬅️ Back", callback_data="back_main"),
-            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main")
+            InlineKeyboardButton("◀️  Back", callback_data="back_main"),
+            InlineKeyboardButton("🏠  Main Menu", callback_data="back_main")
         ]
     ])
 
 def no_access_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("💎 Buy Premium", callback_data="buy_premium"),
-            InlineKeyboardButton("📞 Contact Owner", url="https://t.me/DT_SAYMUN")
+            InlineKeyboardButton("💎  Buy Premium", callback_data="buy_premium"),
+            InlineKeyboardButton("📞  Contact Owner", url="https://t.me/DT_SAYMUN")
         ]
     ])
 
 def test_result_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🔧 API & Account", callback_data="api_account"),
-            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main")
+            InlineKeyboardButton("🔐  API & Account", callback_data="api_account"),
+            InlineKeyboardButton("🏠  Main Menu", callback_data="back_main")
+        ]
+    ])
+
+def grant_duration_menu(target_id):
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("7 Days", callback_data=f"grant_7_{target_id}"),
+            InlineKeyboardButton("30 Days", callback_data=f"grant_30_{target_id}")
+        ],
+        [
+            InlineKeyboardButton("♾️ Lifetime", callback_data=f"grant_life_{target_id}"),
+            InlineKeyboardButton("❌ Remove", callback_data=f"grant_0_{target_id}")
+        ],
+        [InlineKeyboardButton("◀️ Back", callback_data="owner_users")]
+    ])
+
+def premium_menu():
+    return InlineKeyboardMarkup([
+        [
+            InlineKeyboardButton("⚡ 7 Days", callback_data="plan_7"),
+            InlineKeyboardButton("🔥 30 Days", callback_data="plan_30")
+        ],
+        [InlineKeyboardButton("👑 Lifetime", callback_data="plan_life")],
+        [
+            InlineKeyboardButton("📞 Contact Owner", url="https://t.me/DT_SAYMUN"),
+            InlineKeyboardButton("◀️ Back", callback_data="back_main")
         ]
     ])
 
@@ -348,7 +374,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = query.from_user.id
     user = get_user(uid, query.from_user.first_name)
 
-    if data not in ("buy_premium",) and not has_active_access(uid):
+    if data not in ("buy_premium", "plan_7", "plan_30", "plan_life") and not has_active_access(uid):
         await query.edit_message_text(
             f"❌ আপনার অ্যাক্সেস নেই।\n\n📞 যোগাযোগ করুন: {OWNER_USERNAME}",
             reply_markup=no_access_menu()
@@ -356,15 +382,59 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if data == "buy_premium":
+        premium_text = (
+            "💎 PREMIUM PLANS\n"
+            "━━━━━━━━━━━━━━━━━━\n\n"
+            "⚡ 7 DAYS TRIAL\n"
+            "• Unlimited Video Upload\n"
+            "• Photo Upload\n"
+            "• Fast Publishing\n\n"
+            "🔥 30 DAYS PREMIUM\n"
+            "• All Trial Features\n"
+            "• Priority Support\n"
+            "• Anti Lag Upload\n\n"
+            "👑 LIFETIME ACCESS\n"
+            "• Everything Unlimited\n"
+            "• Never Expires\n"
+            "• Lifetime Updates\n\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"📞 Contact Owner: {OWNER_USERNAME}"
+        )
+        await query.edit_message_text(premium_text, reply_markup=premium_menu())
+        return
+
+    elif data == "plan_7":
         await query.edit_message_text(
-            f"💎 Premium Plans\n\n• 7 Days Trial\n• 30 Days Premium\n• Lifetime Access\n\n📞 Contact Owner: {OWNER_USERNAME}",
+            "⚡ 7 DAYS TRIAL\n\nএই প্ল্যান নিতে যোগাযোগ করুন:\n"
+            f"📞 {OWNER_USERNAME}\n\nদাম ও পেমেন্ট তথ্যের জন্য ওনারকে মেসেজ করুন।",
             reply_markup=InlineKeyboardMarkup([
-                [
-                    InlineKeyboardButton("📞 Contact Owner", url="https://t.me/DT_SAYMUN"),
-                    InlineKeyboardButton("⬅️ Back", callback_data="back_main")
-                ]
+                [InlineKeyboardButton("📞 Message Owner", url="https://t.me/DT_SAYMUN")],
+                [InlineKeyboardButton("◀️ Back", callback_data="buy_premium")]
             ])
         )
+        return
+
+    elif data == "plan_30":
+        await query.edit_message_text(
+            "🔥 30 DAYS PREMIUM\n\nএই প্ল্যান নিতে যোগাযোগ করুন:\n"
+            f"📞 {OWNER_USERNAME}\n\nদাম ও পেমেন্ট তথ্যের জন্য ওনারকে মেসেজ করুন।",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📞 Message Owner", url="https://t.me/DT_SAYMUN")],
+                [InlineKeyboardButton("◀️ Back", callback_data="buy_premium")]
+            ])
+        )
+        return
+
+    elif data == "plan_life":
+        await query.edit_message_text(
+            "👑 LIFETIME ACCESS\n\nএই প্ল্যান নিতে যোগাযোগ করুন:\n"
+            f"📞 {OWNER_USERNAME}\n\nদাম ও পেমেন্ট তথ্যের জন্য ওনারকে মেসেজ করুন।",
+            reply_markup=InlineKeyboardMarkup([
+                [InlineKeyboardButton("📞 Message Owner", url="https://t.me/DT_SAYMUN")],
+                [InlineKeyboardButton("◀️ Back", callback_data="buy_premium")]
+            ])
+        )
+        return
 
     elif data == "api_account":
         key_status = user["api_key"] if user["api_key"] else "NOT SET"
@@ -468,6 +538,53 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user["awaiting_caption"] = False
         user["pending_file_id"] = None
         await query.edit_message_text("❌ বাতিল করা হয়েছে।", reply_markup=back_menu())
+
+    # ---------- OWNER PANEL ----------
+    elif data == "owner_users" and is_owner(uid):
+        if not users:
+            await query.edit_message_text("কোনো ইউজার নেই।")
+            return
+        keyboard = []
+        for u_id, u in users.items():
+            if u_id == OWNER_ID:
+                continue
+            keyboard.append([InlineKeyboardButton(f"{u['name']} ({u_id}) — {u['plan']}", callback_data=f"pick_{u_id}")])
+        keyboard.append([InlineKeyboardButton("◀️ Back", callback_data="back_main")])
+        await query.edit_message_text("👥 Select a user:", reply_markup=InlineKeyboardMarkup(keyboard))
+
+    elif data.startswith("pick_") and is_owner(uid):
+        target_id = int(data.split("_")[1])
+        target = users.get(target_id)
+        if not target:
+            await query.edit_message_text("ইউজার পাওয়া যায়নি।")
+            return
+        await query.edit_message_text(
+            f"👤 {target['name']}\n🆔 {target_id}\n💎 Plan: {target['plan']}\n⏳ {remaining_text(target)}",
+            reply_markup=grant_duration_menu(target_id)
+        )
+
+    elif data.startswith("grant_") and is_owner(uid):
+        parts = data.split("_")
+        days_str = parts[1]
+        target_id = int(parts[2])
+        target = users.get(target_id)
+        if not target:
+            return
+        if days_str == "0":
+            target["plan"] = "NONE"
+            target["expiry"] = None
+            msg = "❌ অ্যাক্সেস বাতিল করা হয়েছে।"
+        elif days_str == "life":
+            target["plan"] = "LIFETIME"
+            target["expiry"] = None
+            msg = "✅ Lifetime অ্যাক্সেস দেওয়া হলো।"
+        else:
+            days = int(days_str)
+            target["plan"] = f"{days} DAY"
+            target["expiry"] = datetime.now() + timedelta(days=days)
+            msg = f"✅ {days} দিনের অ্যাক্সেস দেওয়া হলো।"
+        save_users()
+        await query.edit_message_text(msg, reply_markup=back_menu())
 
 # ---------------- আপলোড ----------------
 async def perform_upload(message, user, caption="", context=None):
