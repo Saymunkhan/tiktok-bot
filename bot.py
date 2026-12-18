@@ -128,110 +128,106 @@ def zernio_create_post(api_key, caption, media_url, account_id):
     except Exception as e:
         return None, str(e)
 
-# ---------------- কীবোর্ড (প্রিমিয়াম মডার্ন) ----------------
+# ---------------- কীবোর্ড (কালারফুল) ----------------
 def main_menu():
     return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🎥 Upload Video", callback_data="upload_video", style="primary")],
+        [InlineKeyboardButton("🖼️ Upload Photo", callback_data="upload_photo", style="primary")],
         [
-            InlineKeyboardButton("🎬  Upload Video", callback_data="upload_video"),
-            InlineKeyboardButton("🖼️  Upload Photo", callback_data="upload_photo")
+            InlineKeyboardButton("🔧 API & Account", callback_data="api_account", style="primary"),
+            InlineKeyboardButton("📊 My Status", callback_data="my_status", style="success")
         ],
-        [
-            InlineKeyboardButton("🔐  API & Account", callback_data="api_account"),
-            InlineKeyboardButton("📊  My Status", callback_data="my_status")
-        ],
-        [InlineKeyboardButton("❓  Help & Guide", callback_data="help")]
+        [InlineKeyboardButton("❓ Help & Guide", callback_data="help", style="primary")]
     ])
 
 def api_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🔑  Set API Key", callback_data="set_api"),
-            InlineKeyboardButton("🧪  Test Connection", callback_data="test_conn")
+            InlineKeyboardButton("➕ Set API Key", callback_data="set_api", style="success"),
+            InlineKeyboardButton("🧪 Test Connection", callback_data="test_conn", style="primary")
         ],
-        [InlineKeyboardButton("⚡  Anti Lag: OFF", callback_data="toggle_anti")],
+        [InlineKeyboardButton("⚡ Anti Lag Upload: OFF", callback_data="toggle_anti", style="danger")],
         [
-            InlineKeyboardButton("◀️  Back", callback_data="back_main"),
-            InlineKeyboardButton("🏠  Main Menu", callback_data="back_main")
+            InlineKeyboardButton("⬅️ Back", callback_data="back_main", style="primary"),
+            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main", style="success")
         ],
-        [InlineKeyboardButton("✖️  Cancel", callback_data="cancel")]
+        [InlineKeyboardButton("❌ Cancel", callback_data="cancel", style="danger")]
     ])
 
 def set_api_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("✖️  Cancel", callback_data="cancel"),
-            InlineKeyboardButton("🏠  Main Menu", callback_data="back_main")
+            InlineKeyboardButton("❌ Cancel", callback_data="cancel", style="danger"),
+            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main", style="success")
         ],
-        [InlineKeyboardButton("◀️  Back", callback_data="api_account")]
+        [InlineKeyboardButton("⬅️ Back", callback_data="api_account", style="primary")]
     ])
 
 def no_api_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🔐  API & Account", callback_data="api_account"),
-            InlineKeyboardButton("🏠  Main Menu", callback_data="back_main")
+            InlineKeyboardButton("🔧 API & Account", callback_data="api_account", style="primary"),
+            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main", style="success")
         ]
     ])
 
 def caption_menu():
     return InlineKeyboardMarkup([
+        [InlineKeyboardButton("⏭️ Skip Caption", callback_data="skip_caption", style="primary")],
         [
-            InlineKeyboardButton("⏭️  Skip Caption", callback_data="skip_caption"),
-            InlineKeyboardButton("✖️  Cancel", callback_data="cancel")
+            InlineKeyboardButton("⬅️ Back", callback_data="back_main", style="primary"),
+            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main", style="success")
         ],
-        [
-            InlineKeyboardButton("◀️  Back", callback_data="back_main"),
-            InlineKeyboardButton("🏠  Main Menu", callback_data="back_main")
-        ]
+        [InlineKeyboardButton("❌ Cancel", callback_data="cancel", style="danger")]
     ])
 
 def back_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("◀️  Back", callback_data="back_main"),
-            InlineKeyboardButton("🏠  Main Menu", callback_data="back_main")
+            InlineKeyboardButton("⬅️ Back", callback_data="back_main", style="primary"),
+            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main", style="success")
         ]
     ])
 
 def no_access_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("💎  Buy Premium", callback_data="buy_premium"),
-            InlineKeyboardButton("📞  Contact Owner", url="https://t.me/DT_SAYMUN")
+            InlineKeyboardButton("💎 Buy Premium", callback_data="buy_premium", style="primary"),
+            InlineKeyboardButton("📞 Contact Owner", url="https://t.me/DT_SAYMUN", style="success")
         ]
     ])
 
 def test_result_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("🔐  API & Account", callback_data="api_account"),
-            InlineKeyboardButton("🏠  Main Menu", callback_data="back_main")
+            InlineKeyboardButton("🔧 API & Account", callback_data="api_account", style="primary"),
+            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main", style="success")
         ]
     ])
 
 def grant_duration_menu(target_id):
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("7 Days", callback_data=f"grant_7_{target_id}"),
-            InlineKeyboardButton("30 Days", callback_data=f"grant_30_{target_id}")
+            InlineKeyboardButton("7 Days", callback_data=f"grant_7_{target_id}", style="primary"),
+            InlineKeyboardButton("30 Days", callback_data=f"grant_30_{target_id}", style="success")
         ],
         [
-            InlineKeyboardButton("♾️ Lifetime", callback_data=f"grant_life_{target_id}"),
-            InlineKeyboardButton("❌ Remove", callback_data=f"grant_0_{target_id}")
+            InlineKeyboardButton("♾️ Lifetime", callback_data=f"grant_life_{target_id}", style="primary"),
+            InlineKeyboardButton("❌ Remove", callback_data=f"grant_0_{target_id}", style="danger")
         ],
-        [InlineKeyboardButton("◀️ Back", callback_data="owner_users")]
+        [InlineKeyboardButton("⬅️ Back", callback_data="owner_users", style="primary")]
     ])
 
 def premium_menu():
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("⚡ 7 Days", callback_data="plan_7"),
-            InlineKeyboardButton("🔥 30 Days", callback_data="plan_30")
+            InlineKeyboardButton("⚡ 7 Days", callback_data="plan_7", style="primary"),
+            InlineKeyboardButton("🔥 30 Days", callback_data="plan_30", style="success")
         ],
-        [InlineKeyboardButton("👑 Lifetime", callback_data="plan_life")],
+        [InlineKeyboardButton("👑 Lifetime", callback_data="plan_life", style="primary")],
         [
-            InlineKeyboardButton("📞 Contact Owner", url="https://t.me/DT_SAYMUN"),
-            InlineKeyboardButton("◀️ Back", callback_data="back_main")
+            InlineKeyboardButton("📞 Contact Owner", url="https://t.me/DT_SAYMUN", style="success"),
+            InlineKeyboardButton("⬅️ Back", callback_data="back_main", style="primary")
         ]
     ])
 
@@ -408,8 +404,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "⚡ 7 DAYS TRIAL\n\nএই প্ল্যান নিতে যোগাযোগ করুন:\n"
             f"📞 {OWNER_USERNAME}\n\nদাম ও পেমেন্ট তথ্যের জন্য ওনারকে মেসেজ করুন।",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📞 Message Owner", url="https://t.me/DT_SAYMUN")],
-                [InlineKeyboardButton("◀️ Back", callback_data="buy_premium")]
+                [InlineKeyboardButton("📞 Message Owner", url="https://t.me/DT_SAYMUN", style="success")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="buy_premium", style="primary")]
             ])
         )
         return
@@ -419,8 +415,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "🔥 30 DAYS PREMIUM\n\nএই প্ল্যান নিতে যোগাযোগ করুন:\n"
             f"📞 {OWNER_USERNAME}\n\nদাম ও পেমেন্ট তথ্যের জন্য ওনারকে মেসেজ করুন।",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📞 Message Owner", url="https://t.me/DT_SAYMUN")],
-                [InlineKeyboardButton("◀️ Back", callback_data="buy_premium")]
+                [InlineKeyboardButton("📞 Message Owner", url="https://t.me/DT_SAYMUN", style="success")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="buy_premium", style="primary")]
             ])
         )
         return
@@ -430,8 +426,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "👑 LIFETIME ACCESS\n\nএই প্ল্যান নিতে যোগাযোগ করুন:\n"
             f"📞 {OWNER_USERNAME}\n\nদাম ও পেমেন্ট তথ্যের জন্য ওনারকে মেসেজ করুন।",
             reply_markup=InlineKeyboardMarkup([
-                [InlineKeyboardButton("📞 Message Owner", url="https://t.me/DT_SAYMUN")],
-                [InlineKeyboardButton("◀️ Back", callback_data="buy_premium")]
+                [InlineKeyboardButton("📞 Message Owner", url="https://t.me/DT_SAYMUN", style="success")],
+                [InlineKeyboardButton("⬅️ Back", callback_data="buy_premium", style="primary")]
             ])
         )
         return
@@ -549,7 +545,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             if u_id == OWNER_ID:
                 continue
             keyboard.append([InlineKeyboardButton(f"{u['name']} ({u_id}) — {u['plan']}", callback_data=f"pick_{u_id}")])
-        keyboard.append([InlineKeyboardButton("◀️ Back", callback_data="back_main")])
+        keyboard.append([InlineKeyboardButton("⬅️ Back", callback_data="back_main", style="primary")])
         await query.edit_message_text("👥 Select a user:", reply_markup=InlineKeyboardMarkup(keyboard))
 
     elif data.startswith("pick_") and is_owner(uid):
