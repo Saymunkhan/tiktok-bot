@@ -95,17 +95,18 @@ def zernio_list_accounts(api_key):
         return None, str(e)
 
 def zernio_upload_media(api_key, file_bytes, filename, content_type):
+    """Zernio-তে মিডিয়া ফাইল আপলোড করো (সঠিক multipart ফরম্যাটে)"""
     try:
         r = requests.post(
-            f"{ZERNIO_BASE}/media",
+            f"{ZERNIO_BASE}/media/upload-direct",
             headers={"Authorization": f"Bearer {api_key}"},
             files={"file": (filename, file_bytes, content_type)},
-            timeout=60
+            timeout=120
         )
         if r.status_code in (200, 201):
             data = r.json()
             return data.get("url") or data.get("publicUrl") or data.get("mediaUrl"), None
-        return None, f"HTTP {r.status_code}: {r.text[:200]}"
+        return None, f"HTTP {r.status_code}: {r.text[:300]}"
     except Exception as e:
         return None, str(e)
 
@@ -129,7 +130,7 @@ def zernio_create_post(api_key, caption, media_url, account_id):
         )
         if r.status_code in (200, 201):
             return r.json(), None
-        return None, f"HTTP {r.status_code}: {r.text[:200]}"
+        return None, f"HTTP {r.status_code}: {r.text[:300]}"
     except Exception as e:
         return None, str(e)
 
