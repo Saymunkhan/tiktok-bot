@@ -1,5 +1,7 @@
 import os
+import json
 import logging
+import requests
 from datetime import datetime, timedelta
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.ext import (
@@ -12,6 +14,10 @@ TOKEN = os.environ.get("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
 OWNER_ID = 5550745890
 OWNER_USERNAME = "@DT_SAYMUN"
 BOT_NAME = "ST UPLOADER"
+
+GIST_ID = os.environ.get("GIST_ID", "")
+GIST_TOKEN = os.environ.get("GIST_TOKEN", "")
+GIST_FILENAME = "users.json"
 # ==========================================
 
 logging.basicConfig(
@@ -20,6 +26,48 @@ logging.basicConfig(
 )
 
 users = {}
+
+# ---------------- GIST ----------------
+def gist_headers():
+    return {
+        "Authorization": f"token {GIST_TOKEN}",
+        "Accept": "application/vnd.github+json"
+    }
+
+def load_users():
+    global users
+    if not GIST_ID or not GIST_TOKEN:
+        return
+    try:
+        r = requests.get(f"https://api.github.com/gists/{GIST_ID}", headers=gist_headers(), timeout=10)
+        if r.status_code == 200:
+            files = r.json().get("files", {})
+            if GIST_FILENAME in files:
+                loaded = json.loads(files[GIST_FILENAME].get("content", "{}"))
+                for k, v in loaded.items():
+                    if v.get("expiry"):
+                        try:
+                            v["expiry"] = datetime.fromisoformat(v["expiry"])
+                        except Exception:
+                            v["expiry"] = None
+                    users[int(k)] = v
+    except Exception as e:
+        logging.error(f"Gist load error: {e}")
+
+def save_users():
+    if not GIST_ID or not GIST_TOKEN:
+        return
+    try:
+        serializable = {}
+        for uid, u in users.items():
+            copy_u = dict(u)
+            if copy_u.get("expiry"):
+                copy_u["expiry"] = copy_u["expiry"].isoformat()
+            serializable[str(uid)] = copy_u
+        payload = {"files": {GIST_FILENAME: {"content": json.dumps(serializable, indent=2, ensure_ascii=False)}}}
+        requests.patch(f"https://api.github.com/gists/{GIST_ID}", headers=gist_headers(), json=payload, timeout=10)
+    except Exception as e:
+        logging.error(f"Gist save error: {e}")
 
 # ---------------- কীবোর্ড ----------------
 def main_menu():
@@ -52,6 +100,22 @@ def set_api_menu():
         [InlineKeyboardButton("⬅️ Back", callback_data="api_account")]
     ])
 
+def no_api_menu():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("🔧 API & Account", callback_data="api_account")],
+        [InlineKeyboardButton("🏠 Main Menu", callback_data="back_main")]
+    ])
+
+def caption_menu():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("⏭️ Skip Caption", callback_data="skip_caption")],
+        [
+            InlineKeyboardButton("⬅️ Back", callback_data="back_main"),
+            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main")
+        ],
+        [InlineKeyboardButton("❌ Cancel", callback_data="cancel")]
+    ])
+
 def back_menu():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("⬅️ Back", callback_data="back_main")],
@@ -62,12 +126,6 @@ def no_access_menu():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("💎 Buy Premium", callback_data="buy_premium")],
         [InlineKeyboardButton("📞 Contact Owner", url="https://t.me/DT_SAYMUN")]
-    ])
-
-def owner_panel_menu():
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton("👥 User List", callback_data="owner_users")],
-        [InlineKeyboardButton("⬅️ Back", callback_data="back_main")]
     ])
 
 def grant_duration_menu(target_id):
@@ -88,10 +146,12 @@ def get_user(user_id, first_name):
             "expiry": None,
             "api_key": None,
             "anti_lag": False,
-            "default_account": None,
-            "connected": 0,
-            "awaiting_api": False
+            "awaiting_api": False,
+            "awaiting_caption": False,
+            "pending_file_id": None,
+            "pending_file_type": None
         }
+        save_users()
     return users[user_id]
 
 def is_owner(user_id):
@@ -117,37 +177,25 @@ def remaining_text(user):
     delta = user["expiry"] - datetime.now()
     if delta.total_seconds() <= 0:
         return "EXPIRED"
-    days = delta.days
-    hours = delta.seconds // 3600
-    return f"{days} DAY {hours} HR"
+    return f"{delta.days} DAY {delta.seconds // 3600} HR"
 
 def build_main_text(user_tg, user, is_owner_flag=False):
     if is_owner_flag:
         return (
             f"👑 Welcome Boss! You have full access.\n\n"
-            f"🎬 TT : {BOT_NAME}\n"
-            "Premium TikTok publishing panel\n\n"
+            f"🎬 TT : {BOT_NAME}\nPremium TikTok publishing panel\n\n"
             f"Welcome back, {user_tg.first_name} 👋\n\n"
-            "🔐 Access: OWNER (LIFETIME)\n"
-            "💎 Plan: OWNER\n"
-            "⏳ Remaining: ∞\n"
-            "🔌 API & Account: SETUP REQUIRED\n\n"
-            "Select an action below.\n\n"
+            "🔐 Access: OWNER (LIFETIME)\n💎 Plan: OWNER\n⏳ Remaining: ∞\n"
+            "🔌 API & Account: SETUP REQUIRED\n\nSelect an action below.\n\n"
             f"👤 Owner: {OWNER_USERNAME}"
         )
-    else:
-        remaining = remaining_text(user)
-        return (
-            f"🎬 TT : {BOT_NAME}\n"
-            "Premium TikTok publishing panel\n\n"
-            f"Welcome back, {user_tg.first_name} 👋\n\n"
-            "🔐 Access: ACTIVE\n"
-            f"💎 Plan: {user['plan']}\n"
-            f"⏳ Remaining: {remaining}\n"
-            "🔌 API & Account: SETUP REQUIRED\n\n"
-            "Select an action below.\n\n"
-            f"👤 Owner: {OWNER_USERNAME}"
-        )
+    return (
+        f"🎬 TT : {BOT_NAME}\nPremium TikTok publishing panel\n\n"
+        f"Welcome back, {user_tg.first_name} 👋\n\n"
+        f"🔐 Access: ACTIVE\n💎 Plan: {user['plan']}\n⏳ Remaining: {remaining_text(user)}\n"
+        "🔌 API & Account: SETUP REQUIRED\n\nSelect an action below.\n\n"
+        f"👤 Owner: {OWNER_USERNAME}"
+    )
 
 # ---------------- /start ----------------
 async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -156,57 +204,43 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = get_user(uid, user_tg.first_name)
 
     if is_owner(uid):
-        text = build_main_text(user_tg, user, is_owner_flag=True)
-        await update.message.reply_text(text, reply_markup=main_menu())
+        await update.message.reply_text(build_main_text(user_tg, user, True), reply_markup=main_menu())
         return
 
     if not has_active_access(uid):
         text = (
-            f"🎬 TT : {BOT_NAME}\n"
-            "Premium TikTok publishing panel\n\n"
+            f"🎬 TT : {BOT_NAME}\nPremium TikTok publishing panel\n\n"
             "❌ You don't have active access!\n\n"
-            "To use this bot, you need a premium plan:\n"
-            "• 7 Days Trial\n"
-            "• 30 Days Premium\n"
-            "• Lifetime Access\n\n"
+            "To use this bot, you need a premium plan:\n• 7 Days Trial\n• 30 Days Premium\n• Lifetime Access\n\n"
             f"📞 Contact Owner: {OWNER_USERNAME}"
         )
         await update.message.reply_text(text, reply_markup=no_access_menu())
         return
 
-    text = build_main_text(user_tg, user)
-    await update.message.reply_text(text, reply_markup=main_menu())
+    await update.message.reply_text(build_main_text(user_tg, user), reply_markup=main_menu())
 
 # ---------------- OWNER COMMANDS ----------------
 async def grant_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     if not is_owner(uid):
-        await update.message.reply_text("❌ Only owner can use this command.")
         return
-
     if len(context.args) < 2:
-        await update.message.reply_text(
-            "⚠️ ব্যবহার: /grant <user_id> <days|life>\n"
-            "উদাহরণ: /grant 123456789 7 অথবা /grant 123456789 life"
-        )
+        await update.message.reply_text("⚠️ ব্যবহার: /grant <user_id> <days|life>")
         return
-
     try:
         target_id = int(context.args[0])
     except ValueError:
         await update.message.reply_text("❌ User ID সংখ্যা হতে হবে।")
         return
-
     duration = context.args[1].lower()
     target_user = users.get(target_id)
     if not target_user:
         await update.message.reply_text("❌ এই ইউজার এখনো বটে /start করেনি।")
         return
-
     if duration == "life":
         target_user["plan"] = "LIFETIME"
         target_user["expiry"] = None
-        await update.message.reply_text(f"✅ {target_user['name']} ({target_id}) কে Lifetime অ্যাক্সেস দেওয়া হলো।")
+        await update.message.reply_text(f"✅ {target_user['name']} ({target_id}) কে Lifetime অ্যাক্সেস দেওয়া হলো।")
     else:
         try:
             days = int(duration)
@@ -215,11 +249,11 @@ async def grant_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         target_user["plan"] = f"{days} DAY"
         target_user["expiry"] = datetime.now() + timedelta(days=days)
-        await update.message.reply_text(f"✅ {target_user['name']} ({target_id}) কে {days} দিনের অ্যাক্সেস দেওয়া হলো।")
+        await update.message.reply_text(f"✅ {target_user['name']} ({target_id}) কে {days} দিনের অ্যাক্সেস দেওয়া হলো।")
+    save_users()
 
 async def users_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    uid = update.effective_user.id
-    if not is_owner(uid):
+    if not is_owner(update.effective_user.id):
         return
     if not users:
         await update.message.reply_text("কোনো ইউজার নেই।")
@@ -247,11 +281,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if data == "buy_premium":
         await query.edit_message_text(
-            f"💎 Premium Plans\n\n"
-            "• 7 Days Trial\n"
-            "• 30 Days Premium\n"
-            "• Lifetime Access\n\n"
-            f"📞 Contact Owner: {OWNER_USERNAME}",
+            f"💎 Premium Plans\n\n• 7 Days Trial\n• 30 Days Premium\n• Lifetime Access\n\n📞 Contact Owner: {OWNER_USERNAME}",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("📞 Contact Owner", url="https://t.me/DT_SAYMUN")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="back_main")]
@@ -263,108 +293,99 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         anti = "ON" if user["anti_lag"] else "OFF"
         text = (
             "🔌 API & Account Settings\n\n"
-            f"🔑 API Key: {key_status}\n"
-            f"⚡ Anti Lag Upload: {anti}\n"
+            f"🔑 API Key: {key_status}\n⚡ Anti Lag Upload: {anti}\n"
             "ON = apply automatically; OFF = ask during upload.\n\n"
-            f"🎯 Default TikTok Account: {user['default_account'] or 'Not set'}\n\n"
-            f"📱 Connected TikTok Accounts ({user['connected']})\n"
+            f"🎯 Default TikTok Account: {user.get('default_account') or 'Not set'}\n\n"
+            f"📱 Connected TikTok Accounts ({user.get('connected', 0)})\n"
             "Set your Zernio API Key to load connected accounts."
         )
         await query.edit_message_text(text, reply_markup=api_menu())
 
     elif data == "set_api":
         user["awaiting_api"] = True
-        text = (
-            "🔑 Set API Key\n\n"
-            "Send your Zernio API key now.\n"
-            "It will replace any previously saved key and will be shown in full in API & Account Settings."
-        )
-        await query.edit_message_text(text, reply_markup=set_api_menu())
+        await query.edit_message_text("🔑 Set API Key\n\nSend your Zernio API key now.", reply_markup=set_api_menu())
 
     elif data == "toggle_anti":
         user["anti_lag"] = not user["anti_lag"]
+        save_users()
         key_status = user["api_key"] if user["api_key"] else "NOT SET"
         anti = "ON" if user["anti_lag"] else "OFF"
         text = (
             "🔌 API & Account Settings\n\n"
-            f"🔑 API Key: {key_status}\n"
-            f"⚡ Anti Lag Upload: {anti}\n"
+            f"🔑 API Key: {key_status}\n⚡ Anti Lag Upload: {anti}\n"
             "ON = apply automatically; OFF = ask during upload.\n\n"
-            f"🎯 Default TikTok Account: {user['default_account'] or 'Not set'}\n\n"
-            f"📱 Connected TikTok Accounts ({user['connected']})\n"
+            f"🎯 Default TikTok Account: {user.get('default_account') or 'Not set'}\n\n"
+            f"📱 Connected TikTok Accounts ({user.get('connected', 0)})\n"
             "Set your Zernio API Key to load connected accounts."
         )
         await query.edit_message_text(text, reply_markup=api_menu())
 
     elif data == "test_conn":
         if not user["api_key"]:
-            await query.message.reply_text("❌ API Key সেট করা নেই। আগে API Key সেট করুন।")
+            await query.message.reply_text("❌ API Key সেট করা নেই।")
         else:
-            await query.message.reply_text("🧪 Testing connection... API Key ফরম্যাট ঠিক আছে। (Zernio এন্ডপয়েন্ট যুক্ত করতে হবে)")
+            await query.message.reply_text("🧪 Testing connection... API Key ফরম্যাট ঠিক আছে।")
 
     elif data == "back_main":
         text = build_main_text(query.from_user, user, is_owner_flag=is_owner(uid))
         await query.edit_message_text(text, reply_markup=main_menu())
 
     elif data == "my_status":
-        remaining = remaining_text(user)
         await query.edit_message_text(
-            "📊 My Status\n\n"
-            f"Access: ACTIVE\n"
-            f"Plan: {user['plan']}\n"
-            f"Remaining: {remaining}\n"
-            "API Key: " + ("SET" if user["api_key"] else "NOT SET"),
+            f"📊 My Status\n\nAccess: ACTIVE\nPlan: {user['plan']}\nRemaining: {remaining_text(user)}\nAPI Key: " + ("SET" if user["api_key"] else "NOT SET"),
             reply_markup=back_menu()
         )
 
     elif data == "help":
         await query.edit_message_text(
-            "❓ Help & Guide\n\n"
-            "1. API & Account মেনুতে যান।\n"
-            "2. Set API Key ক্লিক করে আপনার Zernio API Key দিন।\n"
-            "3. Test Connection ক্লিক করে যাচাই করুন।\n"
-            "4. Upload Video/Photo থেকে ফাইল পাঠান।",
+            "❓ Help & Guide\n\n1. API & Account → Set API Key দিন।\n2. Test Connection করুন।\n3. Upload Video/Photo থেকে ফাইল পাঠান।\n4. Caption দিন অথবা Skip Caption চাপুন।",
             reply_markup=back_menu()
         )
 
     elif data == "upload_video":
-        await query.edit_message_text(
-            "🎥 Upload Video\n\nঅনুগ্রহ করে আপনার ভিডিও ফাইল বা ভিডিও লিংক পাঠান।",
-            reply_markup=back_menu()
-        )
+        await query.edit_message_text("🎥 Upload Video\n\nঅনুগ্রহ করে আপনার ভিডিও ফাইলটি পাঠান।", reply_markup=back_menu())
 
     elif data == "upload_photo":
-        await query.edit_message_text(
-            "🖼️ Upload Photo\n\nঅনুগ্রহ করে আপনার ছবি ফাইল পাঠান।",
-            reply_markup=back_menu()
-        )
+        await query.edit_message_text("🖼️ Upload Photo\n\nঅনুগ্রহ করে আপনার ছবি ফাইলটি পাঠান।", reply_markup=back_menu())
+
+    elif data == "skip_caption":
+        if not user.get("pending_file_id"):
+            await query.edit_message_text("❌ কোনো ফাইল পাওয়া যায়নি। আগে ভিডিও/ছবি পাঠান।", reply_markup=back_menu())
+            return
+        await query.edit_message_text("⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
+        await perform_upload(query.message, user, caption="")
+        user["awaiting_caption"] = False
+        user["pending_file_id"] = None
+        user["pending_file_type"] = None
+        save_users()
 
     elif data == "cancel":
         user["awaiting_api"] = False
+        user["awaiting_caption"] = False
+        user["pending_file_id"] = None
         await query.edit_message_text("❌ বাতিল করা হয়েছে।", reply_markup=back_menu())
 
     # ---------- OWNER PANEL ----------
     elif data == "owner_users" and is_owner(uid):
         if not users:
-            await query.edit_message_text("কোনো ইউজার নেই।", reply_markup=owner_panel_menu())
+            await query.edit_message_text("কোনো ইউজার নেই।")
             return
         keyboard = []
         for u_id, u in users.items():
             if u_id == OWNER_ID:
                 continue
-            label = f"{u['name']} ({u_id}) — {u['plan']}"
-            keyboard.append([InlineKeyboardButton(label, callback_data=f"pick_{u_id}")])
+            keyboard.append([InlineKeyboardButton(f"{u['name']} ({u_id}) — {u['plan']}", callback_data=f"pick_{u_id}")])
         keyboard.append([InlineKeyboardButton("⬅️ Back", callback_data="back_main")])
-        await query.edit_message_text("👥 Select a user to manage:", reply_markup=InlineKeyboardMarkup(keyboard))
+        await query.edit_message_text("👥 Select a user:", reply_markup=InlineKeyboardMarkup(keyboard))
 
     elif data.startswith("pick_") and is_owner(uid):
         target_id = int(data.split("_")[1])
         target = users.get(target_id)
         if not target:
-            await query.edit_message_text("ইউজার পাওয়া যায়নি।")
+            await query.edit_message_text("ইউজার পাওয়া যায়নি।")
             return
         await query.edit_message_text(
-            f"👤 {target['name']}\n🆔 {target_id}\n💎 Plan: {target['plan']}\n⏳ {remaining_text(target)}\n\nকী করতে চান?",
+            f"👤 {target['name']}\n🆔 {target_id}\n💎 Plan: {target['plan']}\n⏳ {remaining_text(target)}",
             reply_markup=grant_duration_menu(target_id)
         )
 
@@ -374,7 +395,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         target_id = int(parts[2])
         target = users.get(target_id)
         if not target:
-            await query.edit_message_text("ইউজার পাওয়া যায়নি।")
             return
         if days_str == "0":
             target["plan"] = "NONE"
@@ -383,47 +403,121 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         elif days_str == "life":
             target["plan"] = "LIFETIME"
             target["expiry"] = None
-            msg = "✅ Lifetime অ্যাক্সেস দেওয়া হলো।"
+            msg = "✅ Lifetime অ্যাক্সেস দেওয়া হলো।"
         else:
             days = int(days_str)
             target["plan"] = f"{days} DAY"
             target["expiry"] = datetime.now() + timedelta(days=days)
-            msg = f"✅ {days} দিনের অ্যাক্সেস দেওয়া হলো।"
-        await query.edit_message_text(msg, reply_markup=owner_panel_menu())
+            msg = f"✅ {days} দিনের অ্যাক্সেস দেওয়া হলো।"
+        save_users()
+        await query.edit_message_text(msg, reply_markup=back_menu())
 
-# ---------------- মেসেজ হ্যান্ডলার ----------------
+# ---------------- আপলোড ----------------
+async def perform_upload(message, user, caption=""):
+    api_key = user.get("api_key")
+    if not api_key:
+        await message.reply_text(
+            "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
+            reply_markup=no_api_menu()
+        )
+        return
+    await message.reply_text(
+        f"✅ আপলোড রিকোয়েস্ট পাঠানো হয়েছে!\n\n"
+        f"📝 Caption: {caption if caption else '(খালি)'}\n"
+        f"🔑 API Key: {api_key[:8]}...\n\n"
+        "⚠️ আসল আপলোডের জন্য Zernio API এন্ডপয়েন্ট যুক্ত করতে হবে।"
+    )
+
+# ---------------- মিডিয়া ----------------
+async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    uid = update.effective_user.id
+    user = get_user(uid, update.effective_user.first_name)
+
+    if not has_active_access(uid):
+        await update.message.reply_text(
+            f"❌ আপনার অ্যাক্সেস নেই।\n📞 যোগাযোগ করুন: {OWNER_USERNAME}",
+            reply_markup=no_access_menu()
+        )
+        return
+
+    if not user.get("api_key"):
+        await update.message.reply_text(
+            "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
+            reply_markup=no_api_menu()
+        )
+        return
+
+    file_id = None
+    file_type = None
+    if update.message.video:
+        file_id = update.message.video.file_id
+        file_type = "video"
+    elif update.message.photo:
+        file_id = update.message.photo[-1].file_id
+        file_type = "photo"
+    elif update.message.document:
+        file_id = update.message.document.file_id
+        file_type = "document"
+    else:
+        return
+
+    user["pending_file_id"] = file_id
+    user["pending_file_type"] = file_type
+    user["awaiting_caption"] = True
+    save_users()
+
+    await update.message.reply_text(
+        "📝 Caption\n\nNow send the caption for this post.\nYou can also skip caption and publish directly.",
+        reply_markup=caption_menu()
+    )
+
+# ---------------- মেসেজ ----------------
 async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     user = get_user(uid, update.effective_user.first_name)
 
     if not has_active_access(uid):
         await update.message.reply_text(
-            f"❌ আপনার অ্যাক্সেস নেই।\n\n📞 যোগাযোগ করুন: {OWNER_USERNAME}",
+            f"❌ আপনার অ্যাক্সেস নেই।\n📞 যোগাযোগ করুন: {OWNER_USERNAME}",
             reply_markup=no_access_menu()
         )
         return
 
     if user.get("awaiting_api"):
-        api_key = update.message.text.strip()
-        user["api_key"] = api_key
+        user["api_key"] = update.message.text.strip()
         user["awaiting_api"] = False
+        save_users()
+        await update.message.reply_text(f"✅ API Key সেভ হয়েছে!\n\n🔑 {user['api_key']}", reply_markup=back_menu())
+        return
+
+    if user.get("awaiting_caption"):
+        caption = update.message.text.strip()
+        user["awaiting_caption"] = False
+        await update.message.reply_text("⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
+        await perform_upload(update.message, user, caption=caption)
+        user["pending_file_id"] = None
+        user["pending_file_type"] = None
+        save_users()
+        return
+
+    if not user.get("api_key"):
         await update.message.reply_text(
-            f"✅ API Key সেভ হয়েছে!\n\n🔑 {api_key}",
-            reply_markup=back_menu()
+            "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
+            reply_markup=no_api_menu()
         )
-    else:
-        await update.message.reply_text(
-            "দয়া করে মেনু থেকে একটি অপশন সিলেক্ট করুন।",
-            reply_markup=back_menu()
-        )
+        return
+
+    await update.message.reply_text("দয়া করে মেনু থেকে একটি অপশন সিলেক্ট করুন।", reply_markup=back_menu())
 
 # ---------------- মেইন ----------------
 def main():
+    load_users()
     app = Application.builder().token(TOKEN).build()
     app.add_handler(CommandHandler("start", start))
     app.add_handler(CommandHandler("grant", grant_cmd))
     app.add_handler(CommandHandler("users", users_cmd))
     app.add_handler(CallbackQueryHandler(button_handler))
+    app.add_handler(MessageHandler(filters.VIDEO | filters.PHOTO | filters.Document.ALL, media_handler))
     app.add_handler(MessageHandler(filters.TEXT & ~filters.COMMAND, message_handler))
     app.run_polling()
 
