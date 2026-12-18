@@ -9,8 +9,6 @@ from telegram.ext import (
 
 # ================= CONFIG =================
 TOKEN = os.environ.get("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
-
-# আপনার Telegram Numeric ID
 OWNER_ID = 5550745890
 OWNER_USERNAME = "@DT_SAYMUN"
 BOT_NAME = "ST UPLOADER"
@@ -21,7 +19,6 @@ logging.basicConfig(
     level=logging.INFO
 )
 
-# মেমোরি ডাটাবেস
 users = {}
 
 # ---------------- কীবোর্ড ----------------
