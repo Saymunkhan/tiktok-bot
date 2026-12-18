@@ -338,7 +338,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "help":
         await query.edit_message_text(
-            "❓ Help & Guide\n\n1. API & Account → Set API Key দিন।\n2. Test Connection করুন।\n3. Upload Video/Photo থেকে ফাইল পাঠান।\n4. Caption দিন অথবা Skip Caption চাপুন।",
+            "❓ Help & Guide\n\n1. Upload Video/Photo থেকে ফাইল পাঠান।\n2. Caption দিন অথবা Skip Caption চাপুন।\n3. API Key না থাকলে API & Account থেকে সেট করুন।\n4. আপলোড সম্পন্ন হবে।",
             reply_markup=back_menu()
         )
 
@@ -348,9 +348,16 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     elif data == "upload_photo":
         await query.edit_message_text("🖼️ Upload Photo\n\nঅনুগ্রহ করে আপনার ছবি ফাইলটি পাঠান।", reply_markup=back_menu())
 
+    # ---- ক্যাপশন স্কিপ করলে আগে API চেক, তারপর আপলোড ----
     elif data == "skip_caption":
         if not user.get("pending_file_id"):
             await query.edit_message_text("❌ কোনো ফাইল পাওয়া যায়নি। আগে ভিডিও/ছবি পাঠান।", reply_markup=back_menu())
+            return
+        if not user.get("api_key"):
+            await query.edit_message_text(
+                "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
+                reply_markup=no_api_menu()
+            )
             return
         await query.edit_message_text("⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
         await perform_upload(query.message, user, caption="")
@@ -428,7 +435,7 @@ async def perform_upload(message, user, caption=""):
         "⚠️ আসল আপলোডের জন্য Zernio API এন্ডপয়েন্ট যুক্ত করতে হবে।"
     )
 
-# ---------------- মিডিয়া ----------------
+# ---------------- মিডিয়া হ্যান্ডলার ----------------
 async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     user = get_user(uid, update.effective_user.first_name)
@@ -440,13 +447,7 @@ async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    if not user.get("api_key"):
-        await update.message.reply_text(
-            "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
-            reply_markup=no_api_menu()
-        )
-        return
-
+    # এখানে API চেক করা হবে না — আগে ফাইল নেবে, তারপর ক্যাপশন চাইবে
     file_id = None
     file_type = None
     if update.message.video:
@@ -471,7 +472,7 @@ async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         reply_markup=caption_menu()
     )
 
-# ---------------- মেসেজ ----------------
+# ---------------- মেসেজ হ্যান্ডলার ----------------
 async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     user = get_user(uid, update.effective_user.first_name)
@@ -493,18 +494,18 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user.get("awaiting_caption"):
         caption = update.message.text.strip()
         user["awaiting_caption"] = False
+        # ক্যাপশন নেওয়ার পর API Key চেক
+        if not user.get("api_key"):
+            await update.message.reply_text(
+                "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
+                reply_markup=no_api_menu()
+            )
+            return
         await update.message.reply_text("⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
         await perform_upload(update.message, user, caption=caption)
         user["pending_file_id"] = None
         user["pending_file_type"] = None
         save_users()
-        return
-
-    if not user.get("api_key"):
-        await update.message.reply_text(
-            "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
-            reply_markup=no_api_menu()
-        )
         return
 
     await update.message.reply_text("দয়া করে মেনু থেকে একটি অপশন সিলেক্ট করুন।", reply_markup=back_menu())
