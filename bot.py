@@ -128,7 +128,7 @@ def zernio_create_post(api_key, caption, media_url, account_id):
     except Exception as e:
         return None, str(e)
 
-# ---------------- কীবোর্ড (মডার্ন ২-কলাম) ----------------
+# ---------------- কীবোর্ড ----------------
 def main_menu():
     return InlineKeyboardMarkup([
         [
@@ -139,9 +139,7 @@ def main_menu():
             InlineKeyboardButton("🔧 API & Account", callback_data="api_account"),
             InlineKeyboardButton("📊 My Status", callback_data="my_status")
         ],
-        [
-            InlineKeyboardButton("❓ Help & Guide", callback_data="help")
-        ]
+        [InlineKeyboardButton("❓ Help & Guide", callback_data="help")]
     ])
 
 def api_menu():
@@ -150,16 +148,12 @@ def api_menu():
             InlineKeyboardButton("➕ Set API Key", callback_data="set_api"),
             InlineKeyboardButton("🧪 Test Connection", callback_data="test_conn")
         ],
-        [
-            InlineKeyboardButton("⚡ Anti Lag: OFF", callback_data="toggle_anti")
-        ],
+        [InlineKeyboardButton("⚡ Anti Lag: OFF", callback_data="toggle_anti")],
         [
             InlineKeyboardButton("⬅️ Back", callback_data="back_main"),
             InlineKeyboardButton("🏠 Main Menu", callback_data="back_main")
         ],
-        [
-            InlineKeyboardButton("❌ Cancel", callback_data="cancel")
-        ]
+        [InlineKeyboardButton("❌ Cancel", callback_data="cancel")]
     ])
 
 def set_api_menu():
@@ -205,19 +199,6 @@ def no_access_menu():
             InlineKeyboardButton("💎 Buy Premium", callback_data="buy_premium"),
             InlineKeyboardButton("📞 Contact Owner", url="https://t.me/DT_SAYMUN")
         ]
-    ])
-
-def grant_duration_menu(target_id):
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("7 Days", callback_data=f"grant_7_{target_id}"),
-            InlineKeyboardButton("30 Days", callback_data=f"grant_30_{target_id}")
-        ],
-        [
-            InlineKeyboardButton("♾️ Lifetime", callback_data=f"grant_life_{target_id}"),
-            InlineKeyboardButton("❌ Remove", callback_data=f"grant_0_{target_id}")
-        ],
-        [InlineKeyboardButton("⬅️ Back", callback_data="owner_users")]
     ])
 
 # ---------------- হেল্পার ----------------
@@ -358,20 +339,17 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data = query.data
     uid = query.from_user.id
     user = get_user(uid, query.from_user.first_name)
-    chat_id = query.message.chat_id
 
     if data not in ("buy_premium",) and not has_active_access(uid):
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text=f"❌ আপনার অ্যাক্সেস নেই।\n\n📞 যোগাযোগ করুন: {OWNER_USERNAME}",
+        await query.edit_message_text(
+            f"❌ আপনার অ্যাক্সেস নেই।\n\n📞 যোগাযোগ করুন: {OWNER_USERNAME}",
             reply_markup=no_access_menu()
         )
         return
 
     if data == "buy_premium":
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text=f"💎 Premium Plans\n\n• 7 Days Trial\n• 30 Days Premium\n• Lifetime Access\n\n📞 Contact Owner: {OWNER_USERNAME}",
+        await query.edit_message_text(
+            f"💎 Premium Plans\n\n• 7 Days Trial\n• 30 Days Premium\n• Lifetime Access\n\n📞 Contact Owner: {OWNER_USERNAME}",
             reply_markup=InlineKeyboardMarkup([
                 [
                     InlineKeyboardButton("📞 Contact Owner", url="https://t.me/DT_SAYMUN"),
@@ -396,15 +374,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"🎯 Default TikTok Account: {user.get('default_account') or 'Not set'}\n\n"
             f"📱 Connected TikTok Accounts ({len(accounts)}){acc_lines}"
         )
-        await context.bot.send_message(chat_id=chat_id, text=text, reply_markup=api_menu())
+        await query.edit_message_text(text, reply_markup=api_menu())
 
     elif data == "set_api":
         user["awaiting_api"] = True
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text="🔑 Set API Key\n\nSend your Zernio API key now.",
-            reply_markup=set_api_menu()
-        )
+        await query.edit_message_text("🔑 Set API Key\n\nSend your Zernio API key now.", reply_markup=set_api_menu())
 
     elif data == "toggle_anti":
         user["anti_lag"] = not user["anti_lag"]
@@ -424,68 +398,54 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"🎯 Default TikTok Account: {user.get('default_account') or 'Not set'}\n\n"
             f"📱 Connected TikTok Accounts ({len(accounts)}){acc_lines}"
         )
-        await context.bot.send_message(chat_id=chat_id, text=text, reply_markup=api_menu())
+        await query.edit_message_text(text, reply_markup=api_menu())
 
     elif data == "test_conn":
         if not user["api_key"]:
-            await context.bot.send_message(chat_id=chat_id, text="❌ API Key সেট করা নেই।")
+            await query.message.reply_text("❌ API Key সেট করা নেই।")
         else:
-            await context.bot.send_message(chat_id=chat_id, text="🧪 Testing connection...")
+            await query.message.reply_text("🧪 Testing connection...")
             accounts, err = zernio_list_accounts(user["api_key"])
             if err:
-                await context.bot.send_message(chat_id=chat_id, text=f"❌ Connection failed: {err}")
+                await query.message.reply_text(f"❌ Connection failed: {err}")
             else:
                 user["connected_accounts"] = accounts
                 save_users()
-                await context.bot.send_message(
-                    chat_id=chat_id,
-                    text=f"✅ Connection OK!\n\n📱 Connected TikTok Accounts: {len(accounts)}"
-                )
+                await query.message.reply_text(f"✅ Connection OK!\n\n📱 Connected TikTok Accounts: {len(accounts)}")
 
     elif data == "back_main":
         text = build_main_text(query.from_user, user, is_owner_flag=is_owner(uid))
-        await context.bot.send_message(chat_id=chat_id, text=text, reply_markup=main_menu())
+        await query.edit_message_text(text, reply_markup=main_menu())
 
     elif data == "my_status":
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text=f"📊 My Status\n\nAccess: ACTIVE\nPlan: {user['plan']}\nRemaining: {remaining_text(user)}\nAPI Key: " + ("SET" if user["api_key"] else "NOT SET"),
+        await query.edit_message_text(
+            f"📊 My Status\n\nAccess: ACTIVE\nPlan: {user['plan']}\nRemaining: {remaining_text(user)}\nAPI Key: " + ("SET" if user["api_key"] else "NOT SET"),
             reply_markup=back_menu()
         )
 
     elif data == "help":
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text="❓ Help & Guide\n\n1. API & Account → Set API Key দিন।\n2. Test Connection ক্লিক করুন।\n3. Upload Video/Photo থেকে ফাইল পাঠান।\n4. Caption দিন অথবা Skip Caption চাপুন।",
+        await query.edit_message_text(
+            "❓ Help & Guide\n\n1. API & Account → Set API Key দিন।\n2. Test Connection ক্লিক করুন।\n3. Upload Video/Photo থেকে ফাইল পাঠান।\n4. Caption দিন অথবা Skip Caption চাপুন।",
             reply_markup=back_menu()
         )
 
     elif data == "upload_video":
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text="🎥 Upload Video\n\nঅনুগ্রহ করে আপনার ভিডিও ফাইলটি পাঠান। (সর্বোচ্চ ২০ MB)",
-            reply_markup=back_menu()
-        )
+        await query.edit_message_text("🎥 Upload Video\n\nঅনুগ্রহ করে আপনার ভিডিও ফাইলটি পাঠান। (সর্বোচ্চ ২০ MB)", reply_markup=back_menu())
 
     elif data == "upload_photo":
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text="🖼️ Upload Photo\n\nঅনুগ্রহ করে আপনার ছবি ফাইলটি পাঠান।",
-            reply_markup=back_menu()
-        )
+        await query.edit_message_text("🖼️ Upload Photo\n\nঅনুগ্রহ করে আপনার ছবি ফাইলটি পাঠান।", reply_markup=back_menu())
 
     elif data == "skip_caption":
         if not user.get("pending_file_id"):
-            await context.bot.send_message(chat_id=chat_id, text="❌ কোনো ফাইল পাওয়া যায়নি। আগে ভিডিও/ছবি পাঠান।", reply_markup=back_menu())
+            await query.edit_message_text("❌ কোনো ফাইল পাওয়া যায়নি। আগে ভিডিও/ছবি পাঠান।", reply_markup=back_menu())
             return
         if not user.get("api_key"):
-            await context.bot.send_message(
-                chat_id=chat_id,
-                text="❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
+            await query.edit_message_text(
+                "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
                 reply_markup=no_api_menu()
             )
             return
-        await context.bot.send_message(chat_id=chat_id, text="⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
+        await query.edit_message_text("⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
         await perform_upload(query.message, user, caption="", context=context)
         user["awaiting_caption"] = False
         user["pending_file_id"] = None
@@ -496,73 +456,24 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user["awaiting_api"] = False
         user["awaiting_caption"] = False
         user["pending_file_id"] = None
-        await context.bot.send_message(chat_id=chat_id, text="❌ বাতিল করা হয়েছে।", reply_markup=back_menu())
-
-    # ---------- OWNER PANEL ----------
-    elif data == "owner_users" and is_owner(uid):
-        if not users:
-            await context.bot.send_message(chat_id=chat_id, text="কোনো ইউজার নেই।")
-            return
-        keyboard = []
-        for u_id, u in users.items():
-            if u_id == OWNER_ID:
-                continue
-            keyboard.append([InlineKeyboardButton(f"{u['name']} ({u_id}) — {u['plan']}", callback_data=f"pick_{u_id}")])
-        keyboard.append([InlineKeyboardButton("⬅️ Back", callback_data="back_main")])
-        await context.bot.send_message(chat_id=chat_id, text="👥 Select a user:", reply_markup=InlineKeyboardMarkup(keyboard))
-
-    elif data.startswith("pick_") and is_owner(uid):
-        target_id = int(data.split("_")[1])
-        target = users.get(target_id)
-        if not target:
-            await context.bot.send_message(chat_id=chat_id, text="ইউজার পাওয়া যায়নি।")
-            return
-        await context.bot.send_message(
-            chat_id=chat_id,
-            text=f"👤 {target['name']}\n🆔 {target_id}\n💎 Plan: {target['plan']}\n⏳ {remaining_text(target)}",
-            reply_markup=grant_duration_menu(target_id)
-        )
-
-    elif data.startswith("grant_") and is_owner(uid):
-        parts = data.split("_")
-        days_str = parts[1]
-        target_id = int(parts[2])
-        target = users.get(target_id)
-        if not target:
-            return
-        if days_str == "0":
-            target["plan"] = "NONE"
-            target["expiry"] = None
-            msg = "❌ অ্যাক্সেস বাতিল করা হয়েছে।"
-        elif days_str == "life":
-            target["plan"] = "LIFETIME"
-            target["expiry"] = None
-            msg = "✅ Lifetime অ্যাক্সেস দেওয়া হলো।"
-        else:
-            days = int(days_str)
-            target["plan"] = f"{days} DAY"
-            target["expiry"] = datetime.now() + timedelta(days=days)
-            msg = f"✅ {days} দিনের অ্যাক্সেস দেওয়া হলো।"
-        save_users()
-        await context.bot.send_message(chat_id=chat_id, text=msg, reply_markup=back_menu())
+        await query.edit_message_text("❌ বাতিল করা হয়েছে।", reply_markup=back_menu())
 
 # ---------------- আপলোড ----------------
 async def perform_upload(message, user, caption="", context=None):
     api_key = user.get("api_key")
     if not api_key:
-        await context.bot.send_message(
-            chat_id=message.chat_id,
-            text="❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
+        await message.reply_text(
+            "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
             reply_markup=no_api_menu()
         )
         return
 
     accounts, err = zernio_list_accounts(api_key)
     if err:
-        await context.bot.send_message(chat_id=message.chat_id, text=f"❌ Failed to load TikTok accounts: {err}")
+        await message.reply_text(f"❌ Failed to load TikTok accounts: {err}")
         return
     if not accounts:
-        await context.bot.send_message(chat_id=message.chat_id, text="❌ No TikTok account connected. Connect a TikTok account in Zernio first.")
+        await message.reply_text("❌ No TikTok account connected. Connect a TikTok account in Zernio first.")
         return
 
     default_acc = user.get("default_account")
@@ -578,7 +489,7 @@ async def perform_upload(message, user, caption="", context=None):
         user["connected_accounts"] = accounts
         save_users()
 
-    await context.bot.send_message(chat_id=message.chat_id, text="⏳ Zernio-তে মিডিয়া আপলোড হচ্ছে...")
+    await message.reply_text("⏳ Zernio-তে মিডিয়া আপলোড হচ্ছে...")
 
     file_id = user.get("pending_file_id")
     file_type = user.get("pending_file_type")
@@ -590,26 +501,23 @@ async def perform_upload(message, user, caption="", context=None):
 
         media_url, media_err = zernio_upload_media(api_key, bytes(file_bytes), filename, content_type)
         if media_err:
-            await context.bot.send_message(chat_id=message.chat_id, text=f"❌ Media upload failed: {media_err}")
+            await message.reply_text(f"❌ Media upload failed: {media_err}")
             return
     except Exception as e:
-        await context.bot.send_message(chat_id=message.chat_id, text=f"❌ File download failed: {e}")
+        await message.reply_text(f"❌ File download failed: {e}")
         return
 
-    await context.bot.send_message(chat_id=message.chat_id, text="⏳ TikTok-এ পোস্ট তৈরি হচ্ছে...")
+    await message.reply_text("⏳ TikTok-এ পোস্ট তৈরি হচ্ছে...")
 
     result, post_err = zernio_create_post(api_key, caption, media_url, account_id)
     if post_err:
-        await context.bot.send_message(chat_id=message.chat_id, text=f"❌ Post creation failed: {post_err}")
+        await message.reply_text(f"❌ Post creation failed: {post_err}")
         return
 
-    await context.bot.send_message(
-        chat_id=message.chat_id,
-        text=(
-            f"✅ Successfully posted to TikTok!\n\n"
-            f"📝 Caption: {caption if caption else '(empty)'}\n"
-            f"📱 Account: {accounts[0].get('username', 'TikTok')}"
-        )
+    await message.reply_text(
+        f"✅ Successfully posted to TikTok!\n\n"
+        f"📝 Caption: {caption if caption else '(empty)'}\n"
+        f"📱 Account: {accounts[0].get('username', 'TikTok')}"
     )
 
 # ---------------- মিডিয়া ----------------
@@ -643,7 +551,6 @@ async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         return
 
-    # ২০ MB-এর বেশি হলে আগেই সতর্ক করা
     if file_size > 20 * 1024 * 1024:
         await update.message.reply_text(
             "❌ ফাইলটি ২০ MB-এর বেশি! Telegram Bot API-এর লিমিটের কারণে বট ২০ MB-এর বেশি ফাইল ডাউনলোড করতে পারে না।\n\n"
