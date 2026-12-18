@@ -128,7 +128,26 @@ def zernio_create_post(api_key, caption, media_url, account_id):
     except Exception as e:
         return None, str(e)
 
-# ---------------- কীবোর্ড (কালারফুল) ----------------
+# ---------------- হেল্পার ফাংশন: পুরনো মেসেজ মুছে নতুন মেসেজ ----------------
+async def replace_message(update_or_query, text, reply_markup=None, context=None):
+    """
+    বর্তমান মেসেজটি ডিলিট করে নতুন মেসেজ পাঠায়।
+    """
+    if hasattr(update_or_query, "message"):
+        chat_id = update_or_query.message.chat_id
+        old_message_id = update_or_query.message.message_id
+    else:
+        chat_id = update_or_query.chat_id
+        old_message_id = update_or_query.message_id
+
+    try:
+        await context.bot.delete_message(chat_id=chat_id, message_id=old_message_id)
+    except Exception:
+        pass
+
+    await context.bot.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup)
+
+# ---------------- কীবোর্ড ----------------
 def main_menu():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🎥 Upload Video", callback_data="upload_video", style="primary")],
@@ -300,6 +319,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_tg = update.effective_user
     uid = user_tg.id
     user = get_user(uid, user_tg.first_name)
+
+    # পুরনো মেসেজ থাকলে ডিলিট
+    try:
+        await context.bot.delete_message(chat_id=update.message.chat_id, message_id=update.message.message_id)
+    except Exception:
+        pass
 
     if is_owner(uid):
         await update.message.reply_text(build_main_text(user_tg, user, True), reply_markup=main_menu())
@@ -613,7 +638,7 @@ async def perform_upload(message, user, caption="", context=None):
         user["connected_accounts"] = accounts
         save_users()
 
-    await message.reply_text("⏳ Zernio-তে মিডিয়া আপলোড হচ্ছে...")
+    status_msg = await message.reply_text("⏳ Zernio-তে মিডিয়া আপলোড হচ্ছে...")
 
     file_id = user.get("pending_file_id")
     file_type = user.get("pending_file_type")
@@ -625,23 +650,24 @@ async def perform_upload(message, user, caption="", context=None):
 
         media_url, media_err = zernio_upload_media(api_key, bytes(file_bytes), filename, content_type)
         if media_err:
-            await message.reply_text(f"❌ Media upload failed: {media_err}")
+            await status_msg.edit_text(f"❌ Media upload failed: {media_err}")
             return
     except Exception as e:
-        await message.reply_text(f"❌ File download failed: {e}")
+        await status_msg.edit_text(f"❌ File download failed: {e}")
         return
 
-    await message.reply_text("⏳ TikTok-এ পোস্ট তৈরি হচ্ছে...")
+    await status_msg.edit_text("⏳ TikTok-এ পোস্ট তৈরি হচ্ছে...")
 
     result, post_err = zernio_create_post(api_key, caption, media_url, account_id)
     if post_err:
-        await message.reply_text(f"❌ Post creation failed: {post_err}")
+        await status_msg.edit_text(f"❌ Post creation failed: {post_err}")
         return
 
-    await message.reply_text(
+    await status_msg.edit_text(
         f"✅ Successfully posted to TikTok!\n\n"
         f"📝 Caption: {caption if caption else '(empty)'}\n"
-        f"📱 Account: {accounts[0].get('username', 'TikTok')}"
+        f"📱 Account: {accounts[0].get('username', 'TikTok')}",
+        reply_markup=back_menu()
     )
 
 # ---------------- মিডিয়া ----------------
@@ -682,12 +708,18 @@ async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    # পুরনো মেসেজ (ভিডিও/ছবি) ডিলিট করে ক্যাপশন মেনু পাঠানো
+    try:
+        await context.bot.delete_message(chat_id=update.message.chat_id, message_id=update.message.message_id)
+    except Exception:
+        pass
+
     user["pending_file_id"] = file_id
     user["pending_file_type"] = file_type
     user["awaiting_caption"] = True
     save_users()
 
-    await update.message.reply_text(
+    await update.message.chat.send_message(
         "📝 Caption\n\nNow send the caption for this post.\nYou can also skip caption and publish directly.",
         reply_markup=caption_menu()
     )
@@ -710,9 +742,15 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user["awaiting_api"] = False
         save_users()
 
+        # ইউজারের পাঠানো API Key মেসেজ ডিলিট
+        try:
+            await context.bot.delete_message(chat_id=update.message.chat_id, message_id=update.message.message_id)
+        except Exception:
+            pass
+
         accounts, err = zernio_list_accounts(api_key)
         if err:
-            await update.message.reply_text(
+            await update.message.chat.send_message(
                 f"⚠️ API Key সেভ হয়েছে, কিন্তু সংযোগ যাচাই করা যায়নি:\n{err}\n\n"
                 "API & Account থেকে Test Connection ক্লিক করুন।",
                 reply_markup=back_menu()
@@ -720,7 +758,7 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         else:
             user["connected_accounts"] = accounts
             save_users()
-            await update.message.reply_text(
+            await update.message.chat.send_message(
                 f"✅ API Key সেভ হয়েছে!\n\n📱 Connected TikTok Accounts: {len(accounts)}",
                 reply_markup=back_menu()
             )
@@ -729,20 +767,32 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if user.get("awaiting_caption"):
         caption = update.message.text.strip()
         user["awaiting_caption"] = False
+
+        # ক্যাপশন মেসেজ ডিলিট
+        try:
+            await context.bot.delete_message(chat_id=update.message.chat_id, message_id=update.message.message_id)
+        except Exception:
+            pass
+
         if not user.get("api_key"):
-            await update.message.reply_text(
+            await update.message.chat.send_message(
                 "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
                 reply_markup=no_api_menu()
             )
             return
-        await update.message.reply_text("⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
+        await update.message.chat.send_message("⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
         await perform_upload(update.message, user, caption=caption, context=context)
         user["pending_file_id"] = None
         user["pending_file_type"] = None
         save_users()
         return
 
-    await update.message.reply_text("দয়া করে মেনু থেকে একটি অপশন সিলেক্ট করুন।", reply_markup=back_menu())
+    # অন্য যেকোনো টেক্সট ডিলিট করে মেনু পাঠানো
+    try:
+        await context.bot.delete_message(chat_id=update.message.chat_id, message_id=update.message.message_id)
+    except Exception:
+        pass
+    await update.message.chat.send_message("দয়া করে মেনু থেকে একটি অপশন সিলেক্ট করুন।", reply_markup=back_menu())
 
 # ---------------- মেইন ----------------
 def main():
