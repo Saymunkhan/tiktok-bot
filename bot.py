@@ -79,7 +79,6 @@ def zernio_headers(api_key):
     }
 
 def zernio_list_accounts(api_key):
-    """Zernio থেকে সংযুক্ত TikTok অ্যাকাউন্টের তালিকা আনো"""
     try:
         r = requests.get(
             f"{ZERNIO_BASE}/accounts",
@@ -91,13 +90,11 @@ def zernio_list_accounts(api_key):
             data = r.json()
             accounts = data.get("accounts", [])
             return accounts, None
-        else:
-            return None, f"HTTP {r.status_code}: {r.text[:200]}"
+        return None, f"HTTP {r.status_code}: {r.text[:200]}"
     except Exception as e:
         return None, str(e)
 
 def zernio_upload_media(api_key, file_bytes, filename, content_type):
-    """Zernio-তে মিডিয়া ফাইল আপলোড করো"""
     try:
         r = requests.post(
             f"{ZERNIO_BASE}/media",
@@ -108,13 +105,11 @@ def zernio_upload_media(api_key, file_bytes, filename, content_type):
         if r.status_code in (200, 201):
             data = r.json()
             return data.get("url") or data.get("publicUrl") or data.get("mediaUrl"), None
-        else:
-            return None, f"HTTP {r.status_code}: {r.text[:200]}"
+        return None, f"HTTP {r.status_code}: {r.text[:200]}"
     except Exception as e:
         return None, str(e)
 
 def zernio_create_post(api_key, caption, media_url, account_id):
-    """Zernio-তে TikTok পোস্ট তৈরি করো"""
     try:
         payload = {
             "content": caption or "",
@@ -134,8 +129,7 @@ def zernio_create_post(api_key, caption, media_url, account_id):
         )
         if r.status_code in (200, 201):
             return r.json(), None
-        else:
-            return None, f"HTTP {r.status_code}: {r.text[:200]}"
+        return None, f"HTTP {r.status_code}: {r.text[:200]}"
     except Exception as e:
         return None, str(e)
 
@@ -452,7 +446,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
         await query.edit_message_text("⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
-        await perform_upload(query.message, user, caption="")
+        await perform_upload(query.message, user, caption="", context=context)
         user["awaiting_caption"] = False
         user["pending_file_id"] = None
         user["pending_file_type"] = None
@@ -512,7 +506,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.edit_message_text(msg, reply_markup=back_menu())
 
 # ---------------- আপলোড ----------------
-async def perform_upload(message, user, caption=""):
+async def perform_upload(message, user, caption="", context=None):
     api_key = user.get("api_key")
     if not api_key:
         await message.reply_text(
@@ -521,7 +515,6 @@ async def perform_upload(message, user, caption=""):
         )
         return
 
-    # অ্যাকাউন্ট লোড করো
     accounts, err = zernio_list_accounts(api_key)
     if err:
         await message.reply_text(f"❌ Failed to load TikTok accounts: {err}")
@@ -530,7 +523,6 @@ async def perform_upload(message, user, caption=""):
         await message.reply_text("❌ No TikTok account connected. Connect a TikTok account in Zernio first.")
         return
 
-    # ডিফল্ট অ্যাকাউন্ট নির্বাচন
     default_acc = user.get("default_account")
     account_id = None
     if default_acc:
@@ -546,11 +538,10 @@ async def perform_upload(message, user, caption=""):
 
     await message.reply_text("⏳ Zernio-তে মিডিয়া আপলোড হচ্ছে...")
 
-    # মিডিয়া ফাইল ডাউনলোড ও আপলোড
     file_id = user.get("pending_file_id")
     file_type = user.get("pending_file_type")
     try:
-        tg_file = await message.bot.get_file(file_id)
+        tg_file = await context.bot.get_file(file_id)
         file_bytes = await tg_file.download_as_bytearray()
         filename = f"upload.{'mp4' if file_type == 'video' else 'jpg'}"
         content_type = "video/mp4" if file_type == "video" else "image/jpeg"
@@ -565,7 +556,6 @@ async def perform_upload(message, user, caption=""):
 
     await message.reply_text("⏳ TikTok-এ পোস্ট তৈরি হচ্ছে...")
 
-    # পোস্ট তৈরি
     result, post_err = zernio_create_post(api_key, caption, media_url, account_id)
     if post_err:
         await message.reply_text(f"❌ Post creation failed: {post_err}")
@@ -631,7 +621,6 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user["awaiting_api"] = False
         save_users()
 
-        # API Key সেট করার সাথে সাথে অ্যাকাউন্ট লোড করো
         accounts, err = zernio_list_accounts(api_key)
         if err:
             await update.message.reply_text(
@@ -658,7 +647,7 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
         await update.message.reply_text("⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
-        await perform_upload(update.message, user, caption=caption)
+        await perform_upload(update.message, user, caption=caption, context=context)
         user["pending_file_id"] = None
         user["pending_file_type"] = None
         save_users()
