@@ -17,7 +17,7 @@ OWNER_ID = 5550745890
 OWNER_USERNAME = "@DT_SAYMUN"
 BOT_NAME = "ST UPLOADER"
 
-DATABASE_URL = os.environ.get("DATABASE_URL", "")
+DATABASE_URL = os.environ.get("postgresql://neondb_owner:npg_tKaUjGn17zmx@ep-nameless-band-bnbjci53-pooler.c-10.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require", "")
 ZERNIO_BASE = "https://zernio.com/api/v1"
 # ==========================================
 
