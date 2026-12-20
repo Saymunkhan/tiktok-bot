@@ -17,7 +17,11 @@ OWNER_ID = 5550745890
 OWNER_USERNAME = "@DT_SAYMUN"
 BOT_NAME = "ST UPLOADER"
 
-DATABASE_URL = os.environ.get("postgresql://neondb_owner:npg_tKaUjGn17zmx@ep-nameless-band-bnbjci53-pooler.c-10.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require", "")
+DATABASE_URL = os.environ.get(
+    "DATABASE_URL",
+    "postgresql://neondb_owner:npg_tKaUjGn17zmx@ep-nameless-band-bnbjci53-pooler.c-10.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+)
+
 ZERNIO_BASE = "https://zernio.com/api/v1"
 # ==========================================
 
@@ -28,7 +32,7 @@ logging.basicConfig(
 
 # ---------------- POSTGRES ----------------
 def get_conn():
-    return psycopg2.connect(DATABASE_URL, sslmode="require")
+    return psycopg2.connect(DATABASE_URL)
 
 def init_db():
     if not DATABASE_URL:
@@ -56,6 +60,7 @@ def init_db():
         conn.commit()
         cur.close()
         conn.close()
+        logging.info("DB initialized successfully")
     except Exception as e:
         logging.error(f"DB init error: {e}")
 
@@ -201,9 +206,7 @@ def zernio_list_accounts(api_key):
         return None, str(e)
 
 def zernio_upload_media(api_key, file_bytes, filename, content_type):
-    """Presigned URL দিয়ে বড় ফাইল আপলোড (৫ GB পর্যন্ত)"""
     try:
-        # ধাপ ১: presigned URL নিন
         r = requests.post(
             f"{ZERNIO_BASE}/media/presign",
             headers=zernio_headers(api_key),
@@ -219,7 +222,6 @@ def zernio_upload_media(api_key, file_bytes, filename, content_type):
         if not upload_url or not public_url:
             return None, "Presign response missing URLs"
 
-        # ধাপ ২: সরাসরি স্টোরেজে PUT করুন (Authorization হেডার ছাড়া)
         put_r = requests.put(
             upload_url,
             data=file_bytes,
@@ -229,7 +231,6 @@ def zernio_upload_media(api_key, file_bytes, filename, content_type):
         if put_r.status_code not in (200, 201):
             return None, f"Storage PUT failed: HTTP {put_r.status_code}: {put_r.text[:200]}"
 
-        # ধাপ ৩: publicUrl রিটার্ন করুন
         return public_url, None
     except Exception as e:
         return None, str(e)
