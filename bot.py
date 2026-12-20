@@ -17,9 +17,10 @@ OWNER_ID = 5550745890
 OWNER_USERNAME = "@DT_SAYMUN"
 BOT_NAME = "ST UPLOADER"
 
+# channel_binding বাদ দেওয়া হয়েছে
 DATABASE_URL = os.environ.get(
     "DATABASE_URL",
-    "postgresql://neondb_owner:npg_tKaUjGn17zmx@ep-nameless-band-bnbjci53-pooler.c-10.us-east-2.aws.neon.tech/neondb?sslmode=require&channel_binding=require"
+    "postgresql://neondb_owner:npg_tKaUjGn17zmx@ep-nameless-band-bnbjci53-pooler.c-10.us-east-2.aws.neon.tech/neondb?sslmode=require"
 )
 
 ZERNIO_BASE = "https://zernio.com/api/v1"
@@ -60,9 +61,9 @@ def init_db():
         conn.commit()
         cur.close()
         conn.close()
-        logging.info("DB initialized successfully")
+        logging.info("✅ DB initialized successfully")
     except Exception as e:
-        logging.error(f"DB init error: {e}")
+        logging.error(f"❌ DB init error: {e}")
 
 def db_get_user(user_id, first_name):
     if not DATABASE_URL:
@@ -183,7 +184,7 @@ def remaining_text(user):
         return "EXPIRED"
     return f"{delta.days} DAY {delta.seconds // 3600} HR"
 
-# ---------------- ZERNIO API (Presigned Upload) ----------------
+# ---------------- ZERNIO API ----------------
 def zernio_headers(api_key):
     return {
         "Authorization": f"Bearer {api_key}",
