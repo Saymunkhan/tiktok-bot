@@ -1,5 +1,6 @@
 import os
 import json
+import shutil
 import logging
 import tempfile
 import requests
@@ -7,6 +8,7 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 from datetime import datetime, timedelta
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram.request import HTTPXRequest
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler,
     MessageHandler, filters, ContextTypes
@@ -205,7 +207,7 @@ def zernio_list_accounts(api_key):
             f"{ZERNIO_BASE}/accounts",
             headers=zernio_headers(api_key),
             params={"platform": "tiktok"},
-            timeout=15
+            timeout=30
         )
         if r.status_code == 200:
             data = r.json()
@@ -215,13 +217,12 @@ def zernio_list_accounts(api_key):
         return None, str(e)
 
 def zernio_upload_media(api_key, file_path, filename, content_type):
-    """Presigned URL দিয়ে ডিস্ক থেকে স্ট্রিম আপলোড (বড় ফাইলেও RAM খাবে না)"""
     try:
         r = requests.post(
             f"{ZERNIO_BASE}/media/presign",
             headers=zernio_headers(api_key),
             json={"filename": filename, "contentType": content_type},
-            timeout=30
+            timeout=60
         )
         if r.status_code != 200:
             return None, f"Presign failed: HTTP {r.status_code}: {r.text[:200]}"
@@ -232,12 +233,16 @@ def zernio_upload_media(api_key, file_path, filename, content_type):
         if not upload_url or not public_url:
             return None, "Presign response missing URLs"
 
+        file_size = os.path.getsize(file_path)
         with open(file_path, "rb") as f:
             put_r = requests.put(
                 upload_url,
                 data=f,
-                headers={"Content-Type": content_type},
-                timeout=600
+                headers={
+                    "Content-Type": content_type,
+                    "Content-Length": str(file_size)
+                },
+                timeout=(60, 600)
             )
         if put_r.status_code not in (200, 201):
             return None, f"Storage PUT failed: HTTP {put_r.status_code}: {put_r.text[:200]}"
@@ -258,7 +263,7 @@ def zernio_create_post(api_key, caption, media_url, account_id):
             f"{ZERNIO_BASE}/posts",
             headers=zernio_headers(api_key),
             json=payload,
-            timeout=60
+            timeout=120
         )
         if r.status_code in (200, 201):
             return r.json(), None
@@ -624,7 +629,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     elif data == "upload_video":
-        await query.edit_message_text("🎥 Upload Video\n\nঅনুগ্রহ করে আপনার ভিডিও ফাইলটি পাঠান। (সর্বোচ্চ ৫০০ MB)", reply_markup=back_menu())
+        await query.edit_message_text("🎥 Upload Video\n\nঅনুগ্রহ করে আপনার ভিডিও ফাইলটি পাঠান। (সর্বোচ্চ ১.৯ GB)", reply_markup=back_menu())
 
     elif data == "upload_photo":
         await query.edit_message_text("🖼️ Upload Photo\n\nঅনুগ্রহ করে আপনার ছবি ফাইলটি পাঠান।", reply_markup=back_menu())
@@ -695,6 +700,45 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             msg = f"✅ {days} দিনের অ্যাক্সেস দেওয়া হলো।"
         await query.edit_message_text(msg, reply_markup=back_menu())
 
+# ---------------- স্ট্রিম ডাউনলোড ----------------
+async def download_telegram_file(context, file_id, file_type):
+    tg_file = await context.bot.get_file(file_id, read_timeout=600, write_timeout=600)
+    suffix = ".mp4" if file_type == "video" else ".jpg"
+    tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
+    tmp_path = tmp.name
+    tmp.close()
+
+    fp = tg_file.file_path
+
+    try:
+        # ১) লোকাল মোডে ফাইল সার্ভারে থাকলে সরাসরি কপি
+        if fp and os.path.exists(fp):
+            shutil.copyfile(fp, tmp_path)
+            return tmp_path, None
+
+        # ২) HTTP URL তৈরি করে স্ট্রিম ডাউনলোড
+        if fp and fp.startswith("http"):
+            url = fp
+        else:
+            clean_fp = fp.lstrip("/") if fp else ""
+            url = f"{BASE_FILE_URL}{TOKEN}/{clean_fp}"
+
+        with requests.get(url, stream=True, timeout=(60, 600)) as r:
+            if r.status_code != 200:
+                return None, f"HTTP {r.status_code}: {r.text[:200]}"
+            with open(tmp_path, "wb") as f:
+                for chunk in r.iter_content(chunk_size=1024 * 1024):
+                    if chunk:
+                        f.write(chunk)
+        return tmp_path, None
+    except Exception as e:
+        if os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+        return None, str(e)
+
 # ---------------- আপলোড ----------------
 async def perform_upload(message, user, caption="", context=None):
     api_key = user.get("api_key")
@@ -724,20 +768,22 @@ async def perform_upload(message, user, caption="", context=None):
         account_id = accounts[0].get("_id")
         save_user(user, default_account=account_id, connected_accounts=json.dumps(accounts))
 
-    status_msg = await message.reply_text("⏳ Zernio-তে মিডিয়া আপলোড হচ্ছে...")
+    status_msg = await message.reply_text("⏳ Telegram থেকে ফাইল ডাউনলোড হচ্ছে...")
 
     file_id = user.get("pending_file_id")
     file_type = user.get("pending_file_type")
     tmp_path = None
-    try:
-        tg_file = await context.bot.get_file(file_id)
-        suffix = ".mp4" if file_type == "video" else ".jpg"
-        filename = f"upload{suffix}"
-        content_type = "video/mp4" if file_type == "video" else "image/jpeg"
 
-        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-            tmp_path = tmp.name
-        await tg_file.download_to_drive(custom_path=tmp_path)
+    try:
+        tmp_path, dl_err = await download_telegram_file(context, file_id, file_type)
+        if dl_err:
+            await status_msg.edit_text(f"❌ File download failed: {dl_err}")
+            return
+
+        await status_msg.edit_text("⏳ Zernio-তে মিডিয়া আপলোড হচ্ছে...")
+
+        filename = f"upload.{'mp4' if file_type == 'video' else 'jpg'}"
+        content_type = "video/mp4" if file_type == "video" else "image/jpeg"
 
         media_url, media_err = zernio_upload_media(api_key, tmp_path, filename, content_type)
         if media_err:
@@ -798,10 +844,10 @@ async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         return
 
-    # Local Bot API Server হলে ৫০০MB পর্যন্ত অনুমোদিত
-    if file_size > 500 * 1024 * 1024:
+    # Local Bot API Server হলে ~২GB পর্যন্ত অনুমোদিত
+    if file_size > 1900 * 1024 * 1024:
         await update.message.reply_text(
-            "❌ ফাইলটি ৫০০ MB-এর বেশি! সর্বোচ্চ ৫০০ MB পর্যন্ত ভিডিও পাঠাতে পারবেন।"
+            "❌ ফাইলটি ১.৯ GB-এর বেশি! সর্বোচ্চ ১.৯ GB পর্যন্ত ভিডিও পাঠাতে পারবেন।"
         )
         return
 
@@ -882,11 +928,18 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ---------------- মেইন ----------------
 def main():
     init_db()
+    request = HTTPXRequest(
+        read_timeout=600,
+        write_timeout=600,
+        connect_timeout=60,
+        media_write_timeout=600
+    )
     app = (
         Application.builder()
         .token(TOKEN)
         .base_url(BASE_URL)
         .base_file_url(BASE_FILE_URL)
+        .request(request)
         .build()
     )
     app.add_handler(CommandHandler("start", start))
