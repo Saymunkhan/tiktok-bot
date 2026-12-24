@@ -16,7 +16,7 @@ from telethon import TelegramClient
 # ================= CONFIG =================
 TOKEN = os.environ.get(
     "BOT_TOKEN",
-    "9170393415:AAHBhLtVKuvPQde3qqP76zvTs146WMhJ-FA"
+    "YOUR_BOT_TOKEN_HERE"
 )
 OWNER_ID = 5550745890
 OWNER_USERNAME = "@DT_SAYMUN"
@@ -25,10 +25,7 @@ BOT_NAME = "SAYMUN EDITOR"
 API_ID = int(os.environ.get("TELEGRAM_API_ID") or os.environ.get("API_ID") or 0)
 API_HASH = os.environ.get("TELEGRAM_API_HASH") or os.environ.get("API_HASH") or ""
 
-DATABASE_URL = os.environ.get(
-    "DATABASE_URL",
-    "postgresql://neondb_owner:npg_tKaUjGn17zmx@ep-nameless-band-bnbjci53-pooler.c-10.us-east-2.aws.neon.tech/neondb?sslmode=require"
-)
+DATABASE_URL = os.environ.get("DATABASE_URL", "")
 
 ZERNIO_BASE = "https://zernio.com/api/v1"
 # ==========================================
@@ -56,6 +53,7 @@ def init_db():
                 user_id BIGINT PRIMARY KEY,
                 name TEXT,
                 plan TEXT DEFAULT 'NONE',
+                start_time TIMESTAMP,
                 expiry TIMESTAMP,
                 api_key TEXT,
                 anti_lag BOOLEAN DEFAULT FALSE,
@@ -69,6 +67,7 @@ def init_db():
                 default_account TEXT
             )
         """)
+        cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS start_time TIMESTAMP")
         cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_chat_id BIGINT")
         cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_message_id BIGINT")
         conn.commit()
@@ -141,6 +140,7 @@ def get_user(user_id, first_name):
             "user_id": user_id,
             "name": first_name,
             "plan": "NONE",
+            "start_time": None,
             "expiry": None,
             "api_key": None,
             "anti_lag": False,
@@ -179,7 +179,7 @@ def has_active_access(user_id):
             expiry = datetime.fromisoformat(expiry)
         except Exception:
             expiry = None
-    if expiry and datetime.now() < expiry:
+    if expiry and datetime.utcnow() < expiry:
         return True
     return False
 
@@ -194,10 +194,32 @@ def remaining_text(user):
             expiry = None
     if not expiry:
         return "0 DAY"
-    delta = expiry - datetime.now()
+    delta = expiry - datetime.utcnow()
     if delta.total_seconds() <= 0:
         return "EXPIRED"
     return f"{delta.days} DAY {delta.seconds // 3600} HR"
+
+# ---------------- Subscription Notification ----------------
+async def send_subscription_notice(bot, target_id, plan_label, start_dt, expire_dt):
+    start_str = start_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
+    if expire_dt is None:
+        expire_str = "∞ Lifetime"
+    else:
+        expire_str = expire_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
+
+    text = (
+        "✅ You have received a subscription.\n\n"
+        f"Subscription: {plan_label}\n"
+        "Status: ACTIVE\n"
+        f"Start: {start_str}\n"
+        f"Expire: {expire_str}\n\n"
+        f"{OWNER_USERNAME}\n"
+        "Use /start for get access the menu."
+    )
+    try:
+        await bot.send_message(chat_id=target_id, text=text)
+    except Exception as e:
+        logging.error(f"Subscription notice error for {target_id}: {e}")
 
 # ---------------- Account helpers ----------------
 def get_acc_id(a):
@@ -300,7 +322,7 @@ def zernio_create_post(api_key, caption, media_url, account_id):
     except Exception as e:
         return None, str(e)
 
-# ---------------- API Menu Builder (TT Bot Style) ----------------
+# ---------------- API Menu Builder ----------------
 def build_api_text(user):
     key_status = user.get("api_key") if user.get("api_key") else "NOT SET"
     anti = "ON" if user.get("anti_lag") else "OFF"
@@ -426,11 +448,14 @@ def test_result_menu():
 def grant_duration_menu(target_id):
     return InlineKeyboardMarkup([
         [
-            InlineKeyboardButton("7 Days", callback_data=f"grant_7_{target_id}", style="primary"),
-            InlineKeyboardButton("30 Days", callback_data=f"grant_30_{target_id}", style="success")
+            InlineKeyboardButton("3 Days", callback_data=f"grant_3_{target_id}", style="primary"),
+            InlineKeyboardButton("7 Days", callback_data=f"grant_7_{target_id}", style="primary")
         ],
         [
-            InlineKeyboardButton("♾️ Lifetime", callback_data=f"grant_life_{target_id}", style="primary"),
+            InlineKeyboardButton("30 Days", callback_data=f"grant_30_{target_id}", style="success"),
+            InlineKeyboardButton("♾️ Lifetime", callback_data=f"grant_life_{target_id}", style="success")
+        ],
+        [
             InlineKeyboardButton("❌ Remove", callback_data=f"grant_0_{target_id}", style="danger")
         ],
         [InlineKeyboardButton("⬅️ Back", callback_data="owner_users", style="primary")]
@@ -515,18 +540,24 @@ async def grant_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not target_user or not target_user.get("name"):
         await update.message.reply_text("❌ এই ইউজার এখনো বটে /start করেনি।")
         return
+
+    start_dt = datetime.utcnow()
+
     if duration == "life":
-        save_user(target_user, plan="LIFETIME", expiry=None)
+        save_user(target_user, plan="LIFETIME", start_time=start_dt, expiry=None)
         await update.message.reply_text(f"✅ {target_user['name']} ({target_id}) কে Lifetime অ্যাক্সেস দেওয়া হলো।")
+        await send_subscription_notice(context.bot, target_id, "LIFETIME", start_dt, None)
     else:
         try:
             days = int(duration)
         except ValueError:
             await update.message.reply_text("❌ Duration সংখ্যা অথবা 'life' হতে হবে।")
             return
-        new_expiry = datetime.now() + timedelta(days=days)
-        save_user(target_user, plan=f"{days} DAY", expiry=new_expiry)
+        expire_dt = start_dt + timedelta(days=days)
+        plan_label = f"{days} DAY TRIAL" if days <= 7 else f"{days} DAYS PREMIUM"
+        save_user(target_user, plan=plan_label, start_time=start_dt, expiry=expire_dt)
         await update.message.reply_text(f"✅ {target_user['name']} ({target_id}) কে {days} দিনের অ্যাক্সেস দেওয়া হলো।")
+        await send_subscription_notice(context.bot, target_id, plan_label, start_dt, expire_dt)
 
 async def users_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_owner(update.effective_user.id):
@@ -645,7 +676,6 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await query.edit_message_text(f"❌ Connection failed: {err}", reply_markup=test_result_menu())
             else:
                 save_user(user, connected_accounts=json.dumps(accounts))
-                user = get_user(uid, query.from_user.first_name)
                 await query.edit_message_text(
                     f"✅ Connection OK!\n\n📱 Connected TikTok Accounts: {len(accounts)}",
                     reply_markup=test_result_menu()
@@ -727,16 +757,24 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         target = get_user(target_id, "")
         if not target:
             return
+
+        start_dt = datetime.utcnow()
+
         if days_str == "0":
-            save_user(target, plan="NONE", expiry=None)
+            save_user(target, plan="NONE", start_time=None, expiry=None)
             msg = "❌ অ্যাক্সেস বাতিল করা হয়েছে।"
         elif days_str == "life":
-            save_user(target, plan="LIFETIME", expiry=None)
+            save_user(target, plan="LIFETIME", start_time=start_dt, expiry=None)
             msg = "✅ Lifetime অ্যাক্সেস দেওয়া হলো।"
+            await send_subscription_notice(context.bot, target_id, "LIFETIME", start_dt, None)
         else:
             days = int(days_str)
-            save_user(target, plan=f"{days} DAY", expiry=datetime.now() + timedelta(days=days))
+            expire_dt = start_dt + timedelta(days=days)
+            plan_label = f"{days} DAY TRIAL" if days <= 7 else f"{days} DAYS PREMIUM"
+            save_user(target, plan=plan_label, start_time=start_dt, expiry=expire_dt)
             msg = f"✅ {days} দিনের অ্যাক্সেস দেওয়া হলো।"
+            await send_subscription_notice(context.bot, target_id, plan_label, start_dt, expire_dt)
+
         await query.edit_message_text(msg, reply_markup=back_menu())
 
 # ---------------- Telethon ডাউনলোড ----------------
@@ -810,7 +848,6 @@ async def perform_upload(message, user, caption="", context=None):
             await status_msg.edit_text(f"❌ File download failed: {dl_err}")
             return
 
-        # ডাউনলোড শেষ হলে মিডিয়া মেসেজ ডিলিট
         if chat_id and msg_id:
             try:
                 await context.bot.delete_message(chat_id=chat_id, message_id=msg_id)
@@ -888,7 +925,6 @@ async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     chat_id = update.effective_chat.id
     msg_id = update.message.message_id
 
-    # মিডিয়া মেসেজ এখন ডিলিট করব না (Telethon ডাউনলোডের জন্য দরকার)
     save_user(
         user,
         pending_file_id=file_id,
