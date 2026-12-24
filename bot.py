@@ -14,10 +14,7 @@ from telegram.ext import (
 from telethon import TelegramClient
 
 # ================= CONFIG =================
-TOKEN = os.environ.get(
-    "BOT_TOKEN",
-    "YOUR_BOT_TOKEN_HERE"
-)
+TOKEN = os.environ.get("BOT_TOKEN", "YOUR_BOT_TOKEN_HERE")
 OWNER_ID = 5550745890
 OWNER_USERNAME = "@DT_SAYMUN"
 BOT_NAME = "SAYMUN EDITOR"
@@ -26,7 +23,6 @@ API_ID = int(os.environ.get("TELEGRAM_API_ID") or os.environ.get("API_ID") or 0)
 API_HASH = os.environ.get("TELEGRAM_API_HASH") or os.environ.get("API_HASH") or ""
 
 DATABASE_URL = os.environ.get("DATABASE_URL", "")
-
 ZERNIO_BASE = "https://zernio.com/api/v1"
 # ==========================================
 
@@ -64,12 +60,14 @@ def init_db():
                 pending_chat_id BIGINT,
                 pending_message_id BIGINT,
                 connected_accounts JSONB DEFAULT '[]',
-                default_account TEXT
+                default_account TEXT,
+                last_msg_id BIGINT
             )
         """)
         cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS start_time TIMESTAMP")
         cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_chat_id BIGINT")
         cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_message_id BIGINT")
+        cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS last_msg_id BIGINT")
         conn.commit()
         cur.close()
         conn.close()
@@ -151,7 +149,8 @@ def get_user(user_id, first_name):
             "pending_chat_id": None,
             "pending_message_id": None,
             "connected_accounts": [],
-            "default_account": None
+            "default_account": None,
+            "last_msg_id": None
         }
     return users_mem[user_id]
 
@@ -161,6 +160,23 @@ def save_user(user, **kwargs):
         db_update(uid, **kwargs)
     else:
         users_mem[uid].update(kwargs)
+    user.update(kwargs)
+
+# ---------------- Old Bot Message Cleanup ----------------
+async def delete_last_bot_msg(context, chat_id, user):
+    mid = user.get("last_msg_id")
+    if mid:
+        try:
+            await context.bot.delete_message(chat_id=chat_id, message_id=int(mid))
+        except Exception:
+            pass
+        save_user(user, last_msg_id=None)
+
+async def send_clean_message(context, chat_id, user, text, reply_markup=None):
+    await delete_last_bot_msg(context, chat_id, user)
+    sent = await context.bot.send_message(chat_id=chat_id, text=text, reply_markup=reply_markup)
+    save_user(user, last_msg_id=sent.message_id)
+    return sent
 
 def is_owner(user_id):
     return user_id == OWNER_ID
@@ -501,13 +517,16 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = user_tg.id
     user = get_user(uid, user_tg.first_name)
 
+    # আগের বটের মেসেজ ও ইউজারের /start মেসেজ ডিলিট
+    await delete_last_bot_msg(context, update.effective_chat.id, user)
     try:
         await context.bot.delete_message(chat_id=update.message.chat_id, message_id=update.message.message_id)
     except Exception:
         pass
 
     if is_owner(uid):
-        await update.message.reply_text(build_main_text(user_tg, user, True), reply_markup=main_menu())
+        sent = await update.message.reply_text(build_main_text(user_tg, user, True), reply_markup=main_menu())
+        save_user(user, last_msg_id=sent.message_id)
         return
 
     if not has_active_access(uid):
@@ -517,10 +536,12 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "To use this bot, you need a premium plan:\n• 7 Days Trial\n• 30 Days Premium\n• Lifetime Access\n\n"
             f"📞 Contact Owner: {OWNER_USERNAME}"
         )
-        await update.message.reply_text(text, reply_markup=no_access_menu())
+        sent = await update.message.reply_text(text, reply_markup=no_access_menu())
+        save_user(user, last_msg_id=sent.message_id)
         return
 
-    await update.message.reply_text(build_main_text(user_tg, user), reply_markup=main_menu())
+    sent = await update.message.reply_text(build_main_text(user_tg, user), reply_markup=main_menu())
+    save_user(user, last_msg_id=sent.message_id)
 
 # ---------------- OWNER COMMANDS ----------------
 async def grant_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -589,6 +610,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     data = query.data
     uid = query.from_user.id
     user = get_user(uid, query.from_user.first_name)
+
+    # বাটন ক্লিকের মেসেজটাই এখন অ্যাক্টিভ মেসেজ
+    save_user(user, last_msg_id=query.message.message_id)
 
     if data not in ("buy_premium", "plan_7", "plan_30", "plan_life") and not has_active_access(uid):
         await query.edit_message_text(
@@ -714,8 +738,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
             return
         await query.edit_message_text("⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
-        await perform_upload(query.message, user, caption="", context=context)
-        save_user(user, awaiting_caption=False, pending_file_id=None, pending_file_type=None)
+        save_user(user, awaiting_caption=False, last_msg_id=query.message.message_id)
+        await perform_upload(query.message, user, caption="", context=context, status_msg=query.message)
+        save_user(user, pending_file_id=None, pending_file_type=None)
 
     elif data == "cancel":
         save_user(user, awaiting_api=False, awaiting_caption=False, pending_file_id=None)
@@ -807,21 +832,28 @@ async def download_telegram_file(user):
         return None, str(e)
 
 # ---------------- আপলোড ----------------
-async def perform_upload(message, user, caption="", context=None):
+async def perform_upload(message, user, caption="", context=None, status_msg=None):
     api_key = user.get("api_key")
     if not api_key:
-        await message.reply_text(
-            "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
-            reply_markup=no_api_menu()
-        )
+        if status_msg:
+            await status_msg.edit_text(
+                "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
+                reply_markup=no_api_menu()
+            )
         return
+
+    if not status_msg:
+        status_msg = await message.reply_text("⏳ Telegram থেকে ফাইল ডাউনলোড হচ্ছে...")
+        save_user(user, last_msg_id=status_msg.message_id)
+    else:
+        await status_msg.edit_text("⏳ Telegram থেকে ফাইল ডাউনলোড হচ্ছে...")
 
     accounts, err = zernio_list_accounts(api_key)
     if err:
-        await message.reply_text(f"❌ Failed to load TikTok accounts: {err}")
+        await status_msg.edit_text(f"❌ Failed to load TikTok accounts: {err}")
         return
     if not accounts:
-        await message.reply_text("❌ No TikTok account connected. Connect a TikTok account in Zernio first.")
+        await status_msg.edit_text("❌ No TikTok account connected. Connect a TikTok account in Zernio first.")
         return
 
     default_acc = user.get("default_account")
@@ -834,8 +866,6 @@ async def perform_upload(message, user, caption="", context=None):
     if not account_id:
         account_id = get_acc_id(accounts[0])
         save_user(user, default_account=account_id, connected_accounts=json.dumps(accounts))
-
-    status_msg = await message.reply_text("⏳ Telegram থেকে ফাইল ডাউনলোড হচ্ছে...")
 
     file_type = user.get("pending_file_type")
     tmp_path = None
@@ -893,10 +923,12 @@ async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = get_user(uid, update.effective_user.first_name)
 
     if not has_active_access(uid):
-        await update.message.reply_text(
+        await delete_last_bot_msg(context, update.effective_chat.id, user)
+        sent = await update.message.reply_text(
             f"❌ আপনার অ্যাক্সেস নেই।\n📞 যোগাযোগ করুন: {OWNER_USERNAME}",
             reply_markup=no_access_menu()
         )
+        save_user(user, last_msg_id=sent.message_id)
         return
 
     file_id = None
@@ -919,12 +951,17 @@ async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if file_size > 2000 * 1024 * 1024:
-        await update.message.reply_text("❌ ফাইলটি ২ GB-এর বেশি!")
+        sent = await update.message.reply_text("❌ ফাইলটি ২ GB-এর বেশি!")
+        save_user(user, last_msg_id=sent.message_id)
         return
 
     chat_id = update.effective_chat.id
     msg_id = update.message.message_id
 
+    # আগের বটের মেনু মেসেজ (যেমন Upload Video prompt) ডিলিট
+    await delete_last_bot_msg(context, chat_id, user)
+
+    # মিডিয়া মেসেজ Telethon ডাউনলোডের জন্য রাখা হলো
     save_user(
         user,
         pending_file_id=file_id,
@@ -934,21 +971,28 @@ async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         awaiting_caption=True
     )
 
-    await update.message.chat.send_message(
+    sent = await update.message.chat.send_message(
         "📝 Caption\n\nNow send the caption for this post.\nYou can also skip caption and publish directly.",
         reply_markup=caption_menu()
     )
+    save_user(user, last_msg_id=sent.message_id)
 
 # ---------------- মেসেজ ----------------
 async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     user = get_user(uid, update.effective_user.first_name)
+    chat_id = update.effective_chat.id
 
     if not has_active_access(uid):
-        await update.message.reply_text(
+        try:
+            await context.bot.delete_message(chat_id=chat_id, message_id=update.message.message_id)
+        except Exception:
+            pass
+        sent = await update.message.chat.send_message(
             f"❌ আপনার অ্যাক্সেস নেই।\n📞 যোগাযোগ করুন: {OWNER_USERNAME}",
             reply_markup=no_access_menu()
         )
+        save_user(user, last_msg_id=sent.message_id)
         return
 
     if user.get("awaiting_api"):
@@ -956,27 +1000,34 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         save_user(user, api_key=api_key, awaiting_api=False)
 
         try:
-            await context.bot.delete_message(chat_id=update.message.chat_id, message_id=update.message.message_id)
+            await context.bot.delete_message(chat_id=chat_id, message_id=update.message.message_id)
         except Exception:
             pass
 
+        # আগের "Set API Key" মেসেজ ডিলিট
+        await delete_last_bot_msg(context, chat_id, user)
+
         accounts, err = zernio_list_accounts(api_key)
         if err:
-            await update.message.chat.send_message(
-                f"⚠️ API Key সেভ হয়েছে, কিন্তু সংযোগ যাচাই করা যায়নি:\n{err}\n\n"
-                "API & Account থেকে Test Connection ক্লিক করুন।",
+            sent = await context.bot.send_message(
+                chat_id=chat_id,
+                text=f"⚠️ API Key সেভ হয়েছে, কিন্তু সংযোগ যাচাই করা যায়নি:\n{err}\n\n"
+                     "API & Account থেকে Test Connection ক্লিক করুন।",
                 reply_markup=back_menu()
             )
+            save_user(user, last_msg_id=sent.message_id)
         else:
             save_user(user, connected_accounts=json.dumps(accounts))
             user = get_user(uid, update.effective_user.first_name)
-            await update.message.chat.send_message(
-                f"✅ API Key সেভ হয়েছে!\n\n📱 Connected TikTok Accounts: {len(accounts)}",
+            sent = await context.bot.send_message(
+                chat_id=chat_id,
+                text=f"✅ API Key সেভ হয়েছে!\n\n📱 Connected TikTok Accounts: {len(accounts)}",
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("🔧 API & Account", callback_data="api_account", style="primary")],
                     [InlineKeyboardButton("🏠 Main Menu", callback_data="back_main", style="success")]
                 ])
             )
+            save_user(user, last_msg_id=sent.message_id)
         return
 
     if user.get("awaiting_caption"):
@@ -984,26 +1035,39 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         save_user(user, awaiting_caption=False)
 
         try:
-            await context.bot.delete_message(chat_id=update.message.chat_id, message_id=update.message.message_id)
+            await context.bot.delete_message(chat_id=chat_id, message_id=update.message.message_id)
         except Exception:
             pass
 
         if not user.get("api_key"):
-            await update.message.chat.send_message(
-                "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
+            await delete_last_bot_msg(context, chat_id, user)
+            sent = await context.bot.send_message(
+                chat_id=chat_id,
+                text="❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
                 reply_markup=no_api_menu()
             )
+            save_user(user, last_msg_id=sent.message_id)
             return
-        await update.message.chat.send_message("⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
-        await perform_upload(update.message, user, caption=caption, context=context)
+
+        # আগের Caption মেনু মেসেজ ডিলিট করে একটাই স্টেটাস মেসেজ বানানো
+        await delete_last_bot_msg(context, chat_id, user)
+        status_msg = await context.bot.send_message(chat_id=chat_id, text="⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
+        save_user(user, last_msg_id=status_msg.message_id)
+
+        await perform_upload(update.message, user, caption=caption, context=context, status_msg=status_msg)
         save_user(user, pending_file_id=None, pending_file_type=None)
         return
 
+    # অন্য যেকোনো টেক্সট
     try:
-        await context.bot.delete_message(chat_id=update.message.chat_id, message_id=update.message.message_id)
+        await context.bot.delete_message(chat_id=chat_id, message_id=update.message.message_id)
     except Exception:
         pass
-    await update.message.chat.send_message("দয়া করে মেনু থেকে একটি অপশন সিলেক্ট করুন।", reply_markup=back_menu())
+    sent = await send_clean_message(
+        context, chat_id, user,
+        "দয়া করে মেনু থেকে একটি অপশন সিলেক্ট করুন।",
+        reply_markup=back_menu()
+    )
 
 # ---------------- মেইন ----------------
 async def post_init(application):
