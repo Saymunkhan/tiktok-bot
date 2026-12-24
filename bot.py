@@ -1,6 +1,5 @@
 import os
 import json
-import shutil
 import logging
 import tempfile
 import requests
@@ -8,11 +7,11 @@ import psycopg2
 from psycopg2.extras import RealDictCursor
 from datetime import datetime, timedelta
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup
-from telegram.request import HTTPXRequest
 from telegram.ext import (
     Application, CommandHandler, CallbackQueryHandler,
     MessageHandler, filters, ContextTypes
 )
+from telethon import TelegramClient
 
 # ================= CONFIG =================
 TOKEN = os.environ.get(
@@ -21,13 +20,11 @@ TOKEN = os.environ.get(
 )
 OWNER_ID = 5550745890
 OWNER_USERNAME = "@DT_SAYMUN"
-BOT_NAME = "ST UPLOADER"
+BOT_NAME = "SAYMUN EDITOR"
 
-# Railway Local Bot API Server
-BASE_URL = "https://telegrambotapi-production.up.railway.app/bot"
-BASE_FILE_URL = "https://telegrambotapi-production.up.railway.app/file/bot"
+API_ID = int(os.environ.get("TELEGRAM_API_ID") or os.environ.get("API_ID") or 0)
+API_HASH = os.environ.get("TELEGRAM_API_HASH") or os.environ.get("API_HASH") or ""
 
-# Neon PostgreSQL URL
 DATABASE_URL = os.environ.get(
     "DATABASE_URL",
     "postgresql://neondb_owner:npg_tKaUjGn17zmx@ep-nameless-band-bnbjci53-pooler.c-10.us-east-2.aws.neon.tech/neondb?sslmode=require"
@@ -40,6 +37,8 @@ logging.basicConfig(
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
     level=logging.INFO
 )
+
+tg_client = None
 
 # ---------------- POSTGRES ----------------
 def get_conn():
@@ -64,10 +63,14 @@ def init_db():
                 awaiting_caption BOOLEAN DEFAULT FALSE,
                 pending_file_id TEXT,
                 pending_file_type TEXT,
+                pending_chat_id BIGINT,
+                pending_message_id BIGINT,
                 connected_accounts JSONB DEFAULT '[]',
                 default_account TEXT
             )
         """)
+        cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_chat_id BIGINT")
+        cur.execute("ALTER TABLE users ADD COLUMN IF NOT EXISTS pending_message_id BIGINT")
         conn.commit()
         cur.close()
         conn.close()
@@ -145,6 +148,8 @@ def get_user(user_id, first_name):
             "awaiting_caption": False,
             "pending_file_id": None,
             "pending_file_type": None,
+            "pending_chat_id": None,
+            "pending_message_id": None,
             "connected_accounts": [],
             "default_account": None
         }
@@ -194,6 +199,27 @@ def remaining_text(user):
         return "EXPIRED"
     return f"{delta.days} DAY {delta.seconds // 3600} HR"
 
+# ---------------- Account helpers ----------------
+def get_acc_id(a):
+    return str(a.get("_id") or a.get("id") or a.get("accountId") or "")
+
+def get_acc_username(a):
+    return a.get("username") or a.get("handle") or a.get("name") or "Unknown"
+
+def get_acc_name(a):
+    return a.get("displayName") or a.get("display_name") or a.get("nickname") or get_acc_username(a)
+
+def parse_accounts(user):
+    accounts = user.get("connected_accounts") or []
+    if isinstance(accounts, str):
+        try:
+            accounts = json.loads(accounts)
+        except Exception:
+            accounts = []
+    if not isinstance(accounts, list):
+        accounts = []
+    return accounts
+
 # ---------------- ZERNIO API ----------------
 def zernio_headers(api_key):
     return {
@@ -211,7 +237,10 @@ def zernio_list_accounts(api_key):
         )
         if r.status_code == 200:
             data = r.json()
-            return data.get("accounts", []), None
+            accounts = data.get("accounts", [])
+            if not accounts and isinstance(data, list):
+                accounts = data
+            return accounts, None
         return None, f"HTTP {r.status_code}: {r.text[:200]}"
     except Exception as e:
         return None, str(e)
@@ -271,7 +300,67 @@ def zernio_create_post(api_key, caption, media_url, account_id):
     except Exception as e:
         return None, str(e)
 
-# ---------------- কীবোর্ড ----------------
+# ---------------- API Menu Builder (TT Bot Style) ----------------
+def build_api_text(user):
+    key_status = user.get("api_key") if user.get("api_key") else "NOT SET"
+    anti = "ON" if user.get("anti_lag") else "OFF"
+    accounts = parse_accounts(user)
+    default_id = user.get("default_account")
+    default_acc = next((a for a in accounts if get_acc_id(a) == default_id), None)
+
+    if default_acc:
+        default_str = f"{get_acc_name(default_acc)} (@{get_acc_username(default_acc)})"
+    else:
+        default_str = "Not set"
+
+    if accounts:
+        acc_section = "Tap an account to set it as default. Tap the green account again to remove the default."
+    else:
+        acc_section = "Set your Zernio API Key to load connected accounts."
+
+    return (
+        "🔌 API & Account Settings\n\n"
+        f"🔑 API Key:\n{key_status}\n"
+        f"⚡ Anti Lag Upload: {anti}\n"
+        "ON = apply automatically; OFF = ask during upload.\n\n"
+        f"🎯 Default TikTok Account: {default_str}\n\n"
+        f"📱 Connected TikTok Accounts ({len(accounts)})\n"
+        f"{acc_section}"
+    )
+
+def api_menu(user):
+    rows = []
+    has_key = bool(user.get("api_key"))
+    if has_key:
+        rows.append([InlineKeyboardButton("🗑️ Remove API Key", callback_data="remove_api", style="danger")])
+    else:
+        rows.append([InlineKeyboardButton("➕ Set API Key", callback_data="set_api", style="success")])
+
+    anti_on = bool(user.get("anti_lag"))
+    anti_text = "⚡ Anti Lag Upload: ON" if anti_on else "⚡ Anti Lag Upload: OFF"
+    anti_style = "success" if anti_on else "danger"
+    rows.append([InlineKeyboardButton(anti_text, callback_data="toggle_anti", style=anti_style)])
+
+    accounts = parse_accounts(user)
+    default_id = user.get("default_account")
+    for a in accounts:
+        aid = get_acc_id(a)
+        uname = get_acc_username(a)
+        dname = get_acc_name(a)
+        is_def = (aid == default_id)
+        label = f"{'✅ ' if is_def else ''}{dname} (@{uname})"
+        style = "success" if is_def else "primary"
+        rows.append([InlineKeyboardButton(label, callback_data=f"set_def_{aid}", style=style)])
+
+    rows.append([InlineKeyboardButton("🧪 Test Connection", callback_data="test_conn", style="primary")])
+    rows.append([
+        InlineKeyboardButton("⬅️ Back", callback_data="back_main", style="primary"),
+        InlineKeyboardButton("🏠 Main Menu", callback_data="back_main", style="success")
+    ])
+    rows.append([InlineKeyboardButton("❌ Cancel", callback_data="cancel", style="danger")])
+    return InlineKeyboardMarkup(rows)
+
+# ---------------- Other Keyboards ----------------
 def main_menu():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🎥 Upload Video", callback_data="upload_video", style="primary")],
@@ -281,20 +370,6 @@ def main_menu():
             InlineKeyboardButton("📊 My Status", callback_data="my_status", style="success")
         ],
         [InlineKeyboardButton("❓ Help & Guide", callback_data="help", style="primary")]
-    ])
-
-def api_menu():
-    return InlineKeyboardMarkup([
-        [
-            InlineKeyboardButton("➕ Set API Key", callback_data="set_api", style="success"),
-            InlineKeyboardButton("🧪 Test Connection", callback_data="test_conn", style="primary")
-        ],
-        [InlineKeyboardButton("⚡ Anti Lag Upload: OFF", callback_data="toggle_anti", style="danger")],
-        [
-            InlineKeyboardButton("⬅️ Back", callback_data="back_main", style="primary"),
-            InlineKeyboardButton("🏠 Main Menu", callback_data="back_main", style="success")
-        ],
-        [InlineKeyboardButton("❌ Cancel", callback_data="cancel", style="danger")]
     ])
 
 def set_api_menu():
@@ -375,13 +450,14 @@ def premium_menu():
     ])
 
 def build_main_text(user_tg, user, is_owner_flag=False):
+    api_ready = "READY" if user.get("api_key") else "SETUP REQUIRED"
     if is_owner_flag:
         return (
             f"👑 Welcome Boss! You have full access.\n\n"
             f"🎬 TT : {BOT_NAME}\nPremium TikTok publishing panel\n\n"
             f"Welcome back, {user_tg.first_name} 👋\n\n"
             "🔐 Access: OWNER (LIFETIME)\n💎 Plan: OWNER\n⏳ Remaining: ∞\n"
-            f"🔌 API & Account: {'READY' if user.get('api_key') else 'SETUP REQUIRED'}\n\n"
+            f"🔌 API & Account: {api_ready}\n\n"
             "Select an action below.\n\n"
             f"👤 Owner: {OWNER_USERNAME}"
         )
@@ -389,7 +465,7 @@ def build_main_text(user_tg, user, is_owner_flag=False):
         f"🎬 TT : {BOT_NAME}\nPremium TikTok publishing panel\n\n"
         f"Welcome back, {user_tg.first_name} 👋\n\n"
         f"🔐 Access: ACTIVE\n💎 Plan: {user.get('plan')}\n⏳ Remaining: {remaining_text(user)}\n"
-        f"🔌 API & Account: {'READY' if user.get('api_key') else 'SETUP REQUIRED'}\n\n"
+        f"🔌 API & Account: {api_ready}\n\n"
         "Select an action below.\n\n"
         f"👤 Owner: {OWNER_USERNAME}"
     )
@@ -494,18 +570,9 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         premium_text = (
             "💎 PREMIUM PLANS\n"
             "━━━━━━━━━━━━━━━━━━\n\n"
-            "⚡ 7 DAYS TRIAL\n"
-            "• Unlimited Video Upload\n"
-            "• Photo Upload\n"
-            "• Fast Publishing\n\n"
-            "🔥 30 DAYS PREMIUM\n"
-            "• All Trial Features\n"
-            "• Priority Support\n"
-            "• Anti Lag Upload\n\n"
-            "👑 LIFETIME ACCESS\n"
-            "• Everything Unlimited\n"
-            "• Never Expires\n"
-            "• Lifetime Updates\n\n"
+            "⚡ 7 DAYS TRIAL\n• Unlimited Video Upload\n• Photo Upload\n• Fast Publishing\n\n"
+            "🔥 30 DAYS PREMIUM\n• All Trial Features\n• Priority Support\n• Anti Lag Upload\n\n"
+            "👑 LIFETIME ACCESS\n• Everything Unlimited\n• Never Expires\n• Lifetime Updates\n\n"
             "━━━━━━━━━━━━━━━━━━\n"
             f"📞 Contact Owner: {OWNER_USERNAME}"
         )
@@ -514,8 +581,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "plan_7":
         await query.edit_message_text(
-            "⚡ 7 DAYS TRIAL\n\nএই প্ল্যান নিতে যোগাযোগ করুন:\n"
-            f"📞 {OWNER_USERNAME}\n\nদাম ও পেমেন্ট তথ্যের জন্য ওনারকে মেসেজ করুন।",
+            f"⚡ 7 DAYS TRIAL\n\nএই প্ল্যান নিতে যোগাযোগ করুন:\n📞 {OWNER_USERNAME}",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("📞 Message Owner", url="https://t.me/DT_SAYMUN", style="success")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="buy_premium", style="primary")]
@@ -525,8 +591,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "plan_30":
         await query.edit_message_text(
-            "🔥 30 DAYS PREMIUM\n\nএই প্ল্যান নিতে যোগাযোগ করুন:\n"
-            f"📞 {OWNER_USERNAME}\n\nদাম ও পেমেন্ট তথ্যের জন্য ওনারকে মেসেজ করুন।",
+            f"🔥 30 DAYS PREMIUM\n\nএই প্ল্যান নিতে যোগাযোগ করুন:\n📞 {OWNER_USERNAME}",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("📞 Message Owner", url="https://t.me/DT_SAYMUN", style="success")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="buy_premium", style="primary")]
@@ -536,8 +601,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "plan_life":
         await query.edit_message_text(
-            "👑 LIFETIME ACCESS\n\nএই প্ল্যান নিতে যোগাযোগ করুন:\n"
-            f"📞 {OWNER_USERNAME}\n\nদাম ও পেমেন্ট তথ্যের জন্য ওনারকে মেসেজ করুন।",
+            f"👑 LIFETIME ACCESS\n\nএই প্ল্যান নিতে যোগাযোগ করুন:\n📞 {OWNER_USERNAME}",
             reply_markup=InlineKeyboardMarkup([
                 [InlineKeyboardButton("📞 Message Owner", url="https://t.me/DT_SAYMUN", style="success")],
                 [InlineKeyboardButton("⬅️ Back", callback_data="buy_premium", style="primary")]
@@ -546,56 +610,30 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     elif data == "api_account":
-        key_status = user["api_key"] if user.get("api_key") else "NOT SET"
-        anti = "ON" if user.get("anti_lag") else "OFF"
-        accounts = user.get("connected_accounts") or []
-        if isinstance(accounts, str):
-            try:
-                accounts = json.loads(accounts)
-            except Exception:
-                accounts = []
-        acc_lines = ""
-        for a in accounts:
-            acc_lines += f"\n• {a.get('username', 'Unknown')} ({a.get('_id', '')[:8]}...)"
-        if not acc_lines:
-            acc_lines = "\nNo accounts connected. Set your Zernio API Key to load connected accounts."
-        text = (
-            "🔌 API & Account Settings\n\n"
-            f"🔑 API Key: {key_status}\n⚡ Anti Lag Upload: {anti}\n"
-            "ON = apply automatically; OFF = ask during upload.\n\n"
-            f"🎯 Default TikTok Account: {user.get('default_account') or 'Not set'}\n\n"
-            f"📱 Connected TikTok Accounts ({len(accounts)}){acc_lines}"
-        )
-        await query.edit_message_text(text, reply_markup=api_menu())
+        await query.edit_message_text(build_api_text(user), reply_markup=api_menu(user))
 
     elif data == "set_api":
         save_user(user, awaiting_api=True)
         await query.edit_message_text("🔑 Set API Key\n\nSend your Zernio API key now.", reply_markup=set_api_menu())
 
+    elif data == "remove_api":
+        save_user(user, api_key=None, connected_accounts=json.dumps([]), default_account=None, anti_lag=False)
+        user = get_user(uid, query.from_user.first_name)
+        await query.edit_message_text("✅ API Key removed.\n\n" + build_api_text(user), reply_markup=api_menu(user))
+
     elif data == "toggle_anti":
         new_val = not user.get("anti_lag", False)
         save_user(user, anti_lag=new_val)
-        key_status = user["api_key"] if user.get("api_key") else "NOT SET"
-        anti = "ON" if new_val else "OFF"
-        accounts = user.get("connected_accounts") or []
-        if isinstance(accounts, str):
-            try:
-                accounts = json.loads(accounts)
-            except Exception:
-                accounts = []
-        acc_lines = ""
-        for a in accounts:
-            acc_lines += f"\n• {a.get('username', 'Unknown')} ({a.get('_id', '')[:8]}...)"
-        if not acc_lines:
-            acc_lines = "\nNo accounts connected. Set your Zernio API Key to load connected accounts."
-        text = (
-            "🔌 API & Account Settings\n\n"
-            f"🔑 API Key: {key_status}\n⚡ Anti Lag Upload: {anti}\n"
-            "ON = apply automatically; OFF = ask during upload.\n\n"
-            f"🎯 Default TikTok Account: {user.get('default_account') or 'Not set'}\n\n"
-            f"📱 Connected TikTok Accounts ({len(accounts)}){acc_lines}"
-        )
-        await query.edit_message_text(text, reply_markup=api_menu())
+        user = get_user(uid, query.from_user.first_name)
+        await query.edit_message_text(build_api_text(user), reply_markup=api_menu(user))
+
+    elif data.startswith("set_def_"):
+        aid = data[len("set_def_"):]
+        current = user.get("default_account")
+        new_def = None if current == aid else aid
+        save_user(user, default_account=new_def)
+        user = get_user(uid, query.from_user.first_name)
+        await query.edit_message_text(build_api_text(user), reply_markup=api_menu(user))
 
     elif data == "test_conn":
         if not user.get("api_key"):
@@ -607,6 +645,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 await query.edit_message_text(f"❌ Connection failed: {err}", reply_markup=test_result_menu())
             else:
                 save_user(user, connected_accounts=json.dumps(accounts))
+                user = get_user(uid, query.from_user.first_name)
                 await query.edit_message_text(
                     f"✅ Connection OK!\n\n📱 Connected TikTok Accounts: {len(accounts)}",
                     reply_markup=test_result_menu()
@@ -629,7 +668,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
 
     elif data == "upload_video":
-        await query.edit_message_text("🎥 Upload Video\n\nঅনুগ্রহ করে আপনার ভিডিও ফাইলটি পাঠান। (সর্বোচ্চ ১.৯ GB)", reply_markup=back_menu())
+        await query.edit_message_text("🎥 Upload Video\n\nঅনুগ্রহ করে আপনার ভিডিও ফাইলটি পাঠান। (সর্বোচ্চ ২ GB)", reply_markup=back_menu())
 
     elif data == "upload_photo":
         await query.edit_message_text("🖼️ Upload Photo\n\nঅনুগ্রহ করে আপনার ছবি ফাইলটি পাঠান।", reply_markup=back_menu())
@@ -700,36 +739,26 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             msg = f"✅ {days} দিনের অ্যাক্সেস দেওয়া হলো।"
         await query.edit_message_text(msg, reply_markup=back_menu())
 
-# ---------------- স্ট্রিম ডাউনলোড ----------------
-async def download_telegram_file(context, file_id, file_type):
-    tg_file = await context.bot.get_file(file_id, read_timeout=600, write_timeout=600)
+# ---------------- Telethon ডাউনলোড ----------------
+async def download_telegram_file(user):
+    if tg_client is None or not API_ID or not API_HASH:
+        return None, "API_ID / API_HASH missing!"
+    chat_id = user.get("pending_chat_id")
+    message_id = user.get("pending_message_id")
+    file_type = user.get("pending_file_type")
+    if not chat_id or not message_id:
+        return None, "Message info missing!"
+
     suffix = ".mp4" if file_type == "video" else ".jpg"
     tmp = tempfile.NamedTemporaryFile(delete=False, suffix=suffix)
     tmp_path = tmp.name
     tmp.close()
 
-    fp = tg_file.file_path
-
     try:
-        # ১) লোকাল মোডে ফাইল সার্ভারে থাকলে সরাসরি কপি
-        if fp and os.path.exists(fp):
-            shutil.copyfile(fp, tmp_path)
-            return tmp_path, None
-
-        # ২) HTTP URL তৈরি করে স্ট্রিম ডাউনলোড
-        if fp and fp.startswith("http"):
-            url = fp
-        else:
-            clean_fp = fp.lstrip("/") if fp else ""
-            url = f"{BASE_FILE_URL}{TOKEN}/{clean_fp}"
-
-        with requests.get(url, stream=True, timeout=(60, 600)) as r:
-            if r.status_code != 200:
-                return None, f"HTTP {r.status_code}: {r.text[:200]}"
-            with open(tmp_path, "wb") as f:
-                for chunk in r.iter_content(chunk_size=1024 * 1024):
-                    if chunk:
-                        f.write(chunk)
+        msg = await tg_client.get_messages(chat_id, ids=message_id)
+        if not msg or not msg.media:
+            return None, "Media not found in message"
+        await tg_client.download_media(msg, file=tmp_path)
         return tmp_path, None
     except Exception as e:
         if os.path.exists(tmp_path):
@@ -761,24 +790,32 @@ async def perform_upload(message, user, caption="", context=None):
     account_id = None
     if default_acc:
         for a in accounts:
-            if a.get("_id") == default_acc:
+            if get_acc_id(a) == default_acc:
                 account_id = default_acc
                 break
     if not account_id:
-        account_id = accounts[0].get("_id")
+        account_id = get_acc_id(accounts[0])
         save_user(user, default_account=account_id, connected_accounts=json.dumps(accounts))
 
     status_msg = await message.reply_text("⏳ Telegram থেকে ফাইল ডাউনলোড হচ্ছে...")
 
-    file_id = user.get("pending_file_id")
     file_type = user.get("pending_file_type")
     tmp_path = None
+    chat_id = user.get("pending_chat_id")
+    msg_id = user.get("pending_message_id")
 
     try:
-        tmp_path, dl_err = await download_telegram_file(context, file_id, file_type)
+        tmp_path, dl_err = await download_telegram_file(user)
         if dl_err:
             await status_msg.edit_text(f"❌ File download failed: {dl_err}")
             return
+
+        # ডাউনলোড শেষ হলে মিডিয়া মেসেজ ডিলিট
+        if chat_id and msg_id:
+            try:
+                await context.bot.delete_message(chat_id=chat_id, message_id=msg_id)
+            except Exception:
+                pass
 
         await status_msg.edit_text("⏳ Zernio-তে মিডিয়া আপলোড হচ্ছে...")
 
@@ -809,7 +846,7 @@ async def perform_upload(message, user, caption="", context=None):
     await status_msg.edit_text(
         f"✅ Successfully posted to TikTok!\n\n"
         f"📝 Caption: {caption if caption else '(empty)'}\n"
-        f"📱 Account: {accounts[0].get('username', 'TikTok')}",
+        f"📱 Account: {get_acc_username(accounts[0])}",
         reply_markup=back_menu()
     )
 
@@ -844,19 +881,22 @@ async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         return
 
-    # Local Bot API Server হলে ~২GB পর্যন্ত অনুমোদিত
-    if file_size > 1900 * 1024 * 1024:
-        await update.message.reply_text(
-            "❌ ফাইলটি ১.৯ GB-এর বেশি! সর্বোচ্চ ১.৯ GB পর্যন্ত ভিডিও পাঠাতে পারবেন।"
-        )
+    if file_size > 2000 * 1024 * 1024:
+        await update.message.reply_text("❌ ফাইলটি ২ GB-এর বেশি!")
         return
 
-    try:
-        await context.bot.delete_message(chat_id=update.message.chat_id, message_id=update.message.message_id)
-    except Exception:
-        pass
+    chat_id = update.effective_chat.id
+    msg_id = update.message.message_id
 
-    save_user(user, pending_file_id=file_id, pending_file_type=file_type, awaiting_caption=True)
+    # মিডিয়া মেসেজ এখন ডিলিট করব না (Telethon ডাউনলোডের জন্য দরকার)
+    save_user(
+        user,
+        pending_file_id=file_id,
+        pending_file_type=file_type,
+        pending_chat_id=chat_id,
+        pending_message_id=msg_id,
+        awaiting_caption=True
+    )
 
     await update.message.chat.send_message(
         "📝 Caption\n\nNow send the caption for this post.\nYou can also skip caption and publish directly.",
@@ -893,9 +933,13 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             )
         else:
             save_user(user, connected_accounts=json.dumps(accounts))
+            user = get_user(uid, update.effective_user.first_name)
             await update.message.chat.send_message(
                 f"✅ API Key সেভ হয়েছে!\n\n📱 Connected TikTok Accounts: {len(accounts)}",
-                reply_markup=back_menu()
+                reply_markup=InlineKeyboardMarkup([
+                    [InlineKeyboardButton("🔧 API & Account", callback_data="api_account", style="primary")],
+                    [InlineKeyboardButton("🏠 Main Menu", callback_data="back_main", style="success")]
+                ])
             )
         return
 
@@ -926,20 +970,33 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.message.chat.send_message("দয়া করে মেনু থেকে একটি অপশন সিলেক্ট করুন।", reply_markup=back_menu())
 
 # ---------------- মেইন ----------------
+async def post_init(application):
+    global tg_client
+    if API_ID and API_HASH:
+        try:
+            tg_client = TelegramClient(None, API_ID, API_HASH)
+            await tg_client.start(bot_token=TOKEN)
+            logging.info("✅ Telethon MTProto client started")
+        except Exception as e:
+            logging.error(f"Telethon start error: {e}")
+    else:
+        logging.warning("API_ID / API_HASH not set — large file download disabled!")
+
+async def post_shutdown(application):
+    global tg_client
+    if tg_client:
+        try:
+            await tg_client.disconnect()
+        except Exception:
+            pass
+
 def main():
     init_db()
-    request = HTTPXRequest(
-        read_timeout=600,
-        write_timeout=600,
-        connect_timeout=60,
-        media_write_timeout=600
-    )
     app = (
         Application.builder()
         .token(TOKEN)
-        .base_url(BASE_URL)
-        .base_file_url(BASE_FILE_URL)
-        .request(request)
+        .post_init(post_init)
+        .post_shutdown(post_shutdown)
         .build()
     )
     app.add_handler(CommandHandler("start", start))
