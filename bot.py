@@ -1,5 +1,6 @@
 import os
 import json
+import asyncio
 import logging
 import tempfile
 import requests
@@ -32,6 +33,82 @@ logging.basicConfig(
 )
 
 tg_client = None
+active_uploads = {}  # uid -> {"cancelled": bool, "stage": str, "percent": int, "done": bool}
+
+# ---------------- Progress Helpers ----------------
+def make_bar(percent: int, length: int = 10) -> str:
+    percent = max(0, min(100, int(percent)))
+    filled = int(percent / 100 * length)
+    return "█" * filled + "░" * (length - filled)
+
+def progress_text(stage: str, percent: int) -> str:
+    bar = make_bar(percent)
+    return (
+        "🎬 TikTok Publisher\n\n"
+        f"⚡ {stage}\n"
+        f"{bar} {int(percent)}%\n\n"
+        "🔄 Live processing • please keep this chat open"
+    )
+
+def upload_cancel_menu():
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton("❌ Cancel Upload", callback_data="cancel_upload", style="danger")]
+    ])
+
+class ProgressFileWrapper:
+    def __init__(self, file_path, uid):
+        self.f = open(file_path, "rb")
+        self.total = os.path.getsize(file_path)
+        self.read_bytes = 0
+        self.uid = uid
+
+    def read(self, size=-1):
+        state = active_uploads.get(self.uid)
+        if not state or state.get("cancelled"):
+            raise Exception("Cancelled by user")
+        if size is None or size < 0:
+            size = 1024 * 512
+        chunk = self.f.read(size)
+        if chunk:
+            self.read_bytes += len(chunk)
+            if self.total > 0:
+                pct = min(100, int((self.read_bytes / self.total) * 100))
+                state["stage"] = "Publishing to TikTok"
+                state["percent"] = pct
+        return chunk
+
+    def __len__(self):
+        return self.total
+
+    def close(self):
+        try:
+            self.f.close()
+        except Exception:
+            pass
+
+async def live_progress_loop(bot, chat_id, msg_id, uid):
+    last_pct = -1
+    last_stage = None
+    while True:
+        await asyncio.sleep(1.5)
+        state = active_uploads.get(uid)
+        if not state or state.get("done") or state.get("cancelled"):
+            break
+        pct = state.get("percent", 0)
+        stage = state.get("stage", "Processing")
+        if pct == last_pct and stage == last_stage:
+            continue
+        last_pct = pct
+        last_stage = stage
+        try:
+            await bot.edit_message_text(
+                chat_id=chat_id,
+                message_id=msg_id,
+                text=progress_text(stage, pct),
+                reply_markup=upload_cancel_menu()
+            )
+        except Exception:
+            pass
 
 # ---------------- POSTGRES ----------------
 def get_conn():
@@ -218,11 +295,7 @@ def remaining_text(user):
 # ---------------- Subscription Notification ----------------
 async def send_subscription_notice(bot, target_id, plan_label, start_dt, expire_dt):
     start_str = start_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
-    if expire_dt is None:
-        expire_str = "∞ Lifetime"
-    else:
-        expire_str = expire_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
-
+    expire_str = "∞ Lifetime" if expire_dt is None else expire_dt.strftime("%Y-%m-%d %H:%M:%S UTC")
     text = (
         "✅ You have received a subscription.\n\n"
         f"Subscription: {plan_label}\n"
@@ -283,7 +356,7 @@ def zernio_list_accounts(api_key):
     except Exception as e:
         return None, str(e)
 
-def zernio_upload_media(api_key, file_path, filename, content_type):
+def zernio_upload_media_threadsafe(api_key, file_path, filename, content_type, uid):
     try:
         r = requests.post(
             f"{ZERNIO_BASE}/media/presign",
@@ -300,17 +373,20 @@ def zernio_upload_media(api_key, file_path, filename, content_type):
         if not upload_url or not public_url:
             return None, "Presign response missing URLs"
 
-        file_size = os.path.getsize(file_path)
-        with open(file_path, "rb") as f:
+        wrapper = ProgressFileWrapper(file_path, uid)
+        try:
             put_r = requests.put(
                 upload_url,
-                data=f,
+                data=wrapper,
                 headers={
                     "Content-Type": content_type,
-                    "Content-Length": str(file_size)
+                    "Content-Length": str(wrapper.total)
                 },
                 timeout=(60, 600)
             )
+        finally:
+            wrapper.close()
+
         if put_r.status_code not in (200, 201):
             return None, f"Storage PUT failed: HTTP {put_r.status_code}: {put_r.text[:200]}"
 
@@ -338,7 +414,7 @@ def zernio_create_post(api_key, caption, media_url, account_id):
     except Exception as e:
         return None, str(e)
 
-# ---------------- API Menu Builder ----------------
+# ---------------- Menus ----------------
 def build_api_text(user):
     key_status = user.get("api_key") if user.get("api_key") else "NOT SET"
     anti = "ON" if user.get("anti_lag") else "OFF"
@@ -398,7 +474,6 @@ def api_menu(user):
     rows.append([InlineKeyboardButton("❌ Cancel", callback_data="cancel", style="danger")])
     return InlineKeyboardMarkup(rows)
 
-# ---------------- Other Keyboards ----------------
 def main_menu():
     return InlineKeyboardMarkup([
         [InlineKeyboardButton("🎥 Upload Video", callback_data="upload_video", style="primary")],
@@ -471,9 +546,7 @@ def grant_duration_menu(target_id):
             InlineKeyboardButton("30 Days", callback_data=f"grant_30_{target_id}", style="success"),
             InlineKeyboardButton("♾️ Lifetime", callback_data=f"grant_life_{target_id}", style="success")
         ],
-        [
-            InlineKeyboardButton("❌ Remove", callback_data=f"grant_0_{target_id}", style="danger")
-        ],
+        [InlineKeyboardButton("❌ Remove", callback_data=f"grant_0_{target_id}", style="danger")],
         [InlineKeyboardButton("⬅️ Back", callback_data="owner_users", style="primary")]
     ])
 
@@ -517,7 +590,6 @@ async def start(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = user_tg.id
     user = get_user(uid, user_tg.first_name)
 
-    # আগের বটের মেসেজ ও ইউজারের /start মেসেজ ডিলিট
     await delete_last_bot_msg(context, update.effective_chat.id, user)
     try:
         await context.bot.delete_message(chat_id=update.message.chat_id, message_id=update.message.message_id)
@@ -563,7 +635,6 @@ async def grant_cmd(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     start_dt = datetime.utcnow()
-
     if duration == "life":
         save_user(target_user, plan="LIFETIME", start_time=start_dt, expiry=None)
         await update.message.reply_text(f"✅ {target_user['name']} ({target_id}) কে Lifetime অ্যাক্সেস দেওয়া হলো।")
@@ -611,8 +682,17 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = query.from_user.id
     user = get_user(uid, query.from_user.first_name)
 
-    # বাটন ক্লিকের মেসেজটাই এখন অ্যাক্টিভ মেসেজ
     save_user(user, last_msg_id=query.message.message_id)
+
+    if data == "cancel_upload":
+        state = active_uploads.get(uid)
+        if state:
+            state["cancelled"] = True
+        try:
+            await query.edit_message_text("❌ Upload cancelled.", reply_markup=back_menu())
+        except Exception:
+            pass
+        return
 
     if data not in ("buy_premium", "plan_7", "plan_30", "plan_life") and not has_active_access(uid):
         await query.edit_message_text(
@@ -717,7 +797,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     elif data == "help":
         await query.edit_message_text(
-            "❓ Help & Guide\n\n1. API & Account → Set API Key দিন।\n2. Test Connection ক্লিক করুন।\n3. Upload Video/Photo থেকে ফাইল পাঠান।\n4. Caption দিন অথবা Skip Caption চাপুন।",
+            "❓ Help & Guide\n\n1. API & Account → Set API Key দিন।\n2. Test Connection ক্লিক করুন।\n3. সরাসরি ভিডিও/ছবি পাঠান অথবা Upload Video/Photo মেনু ব্যবহার করুন।\n4. Caption দিন অথবা Skip Caption চাপুন।",
             reply_markup=back_menu()
         )
 
@@ -737,9 +817,8 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 reply_markup=no_api_menu()
             )
             return
-        await query.edit_message_text("⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
         save_user(user, awaiting_caption=False, last_msg_id=query.message.message_id)
-        await perform_upload(query.message, user, caption="", context=context, status_msg=query.message)
+        await run_upload_flow(context, update.effective_chat.id, user, caption="", status_msg=query.message)
         save_user(user, pending_file_id=None, pending_file_type=None)
 
     elif data == "cancel":
@@ -782,9 +861,7 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         target = get_user(target_id, "")
         if not target:
             return
-
         start_dt = datetime.utcnow()
-
         if days_str == "0":
             save_user(target, plan="NONE", start_time=None, expiry=None)
             msg = "❌ অ্যাক্সেস বাতিল করা হয়েছে।"
@@ -799,11 +876,11 @@ async def button_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             save_user(target, plan=plan_label, start_time=start_dt, expiry=expire_dt)
             msg = f"✅ {days} দিনের অ্যাক্সেস দেওয়া হলো।"
             await send_subscription_notice(context.bot, target_id, plan_label, start_dt, expire_dt)
-
         await query.edit_message_text(msg, reply_markup=back_menu())
 
-# ---------------- Telethon ডাউনলোড ----------------
-async def download_telegram_file(user):
+# ---------------- Telethon Progress Download ----------------
+async def download_telegram_file(user, anti_lag):
+    uid = user["user_id"]
     if tg_client is None or not API_ID or not API_HASH:
         return None, "API_ID / API_HASH missing!"
     chat_id = user.get("pending_chat_id")
@@ -817,11 +894,21 @@ async def download_telegram_file(user):
     tmp_path = tmp.name
     tmp.close()
 
+    stage_name = "Anti Lag pass 1/2 (attempt 1)" if anti_lag else "Downloading media"
+
+    def tg_cb(received, total):
+        state = active_uploads.get(uid)
+        if not state or state.get("cancelled"):
+            raise Exception("Cancelled by user")
+        if total and total > 0:
+            state["stage"] = stage_name
+            state["percent"] = int((received / total) * 100)
+
     try:
         msg = await tg_client.get_messages(chat_id, ids=message_id)
         if not msg or not msg.media:
             return None, "Media not found in message"
-        await tg_client.download_media(msg, file=tmp_path)
+        await tg_client.download_media(msg, file=tmp_path, progress_callback=tg_cb)
         return tmp_path, None
     except Exception as e:
         if os.path.exists(tmp_path):
@@ -831,8 +918,9 @@ async def download_telegram_file(user):
                 pass
         return None, str(e)
 
-# ---------------- আপলোড ----------------
-async def perform_upload(message, user, caption="", context=None, status_msg=None):
+# ---------------- Upload Flow ----------------
+async def run_upload_flow(context, chat_id, user, caption="", status_msg=None):
+    uid = user["user_id"]
     api_key = user.get("api_key")
     if not api_key:
         if status_msg:
@@ -843,90 +931,130 @@ async def perform_upload(message, user, caption="", context=None, status_msg=Non
         return
 
     if not status_msg:
-        status_msg = await message.reply_text("⏳ Telegram থেকে ফাইল ডাউনলোড হচ্ছে...")
+        status_msg = await context.bot.send_message(
+            chat_id=chat_id,
+            text=progress_text("Preparing...", 0),
+            reply_markup=upload_cancel_menu()
+        )
         save_user(user, last_msg_id=status_msg.message_id)
-    else:
-        await status_msg.edit_text("⏳ Telegram থেকে ফাইল ডাউনলোড হচ্ছে...")
 
-    accounts, err = zernio_list_accounts(api_key)
-    if err:
-        await status_msg.edit_text(f"❌ Failed to load TikTok accounts: {err}")
-        return
-    if not accounts:
-        await status_msg.edit_text("❌ No TikTok account connected. Connect a TikTok account in Zernio first.")
-        return
+    active_uploads[uid] = {
+        "cancelled": False,
+        "stage": "Anti Lag pass 1/2 (attempt 1)" if user.get("anti_lag") else "Downloading media",
+        "percent": 0,
+        "done": False
+    }
 
-    default_acc = user.get("default_account")
-    account_id = None
-    if default_acc:
-        for a in accounts:
-            if get_acc_id(a) == default_acc:
-                account_id = default_acc
-                break
-    if not account_id:
-        account_id = get_acc_id(accounts[0])
-        save_user(user, default_account=account_id, connected_accounts=json.dumps(accounts))
-
-    file_type = user.get("pending_file_type")
+    progress_task = asyncio.create_task(live_progress_loop(context.bot, chat_id, status_msg.message_id, uid))
     tmp_path = None
-    chat_id = user.get("pending_chat_id")
-    msg_id = user.get("pending_message_id")
 
     try:
-        tmp_path, dl_err = await download_telegram_file(user)
-        if dl_err:
-            await status_msg.edit_text(f"❌ File download failed: {dl_err}")
-            return
+        accounts, err = await asyncio.to_thread(zernio_list_accounts, api_key)
+        if err:
+            raise Exception(f"Failed to load TikTok accounts: {err}")
+        if not accounts:
+            raise Exception("No TikTok account connected. Connect a TikTok account in Zernio first.")
 
-        if chat_id and msg_id:
+        default_acc = user.get("default_account")
+        account_id = None
+        if default_acc:
+            for a in accounts:
+                if get_acc_id(a) == default_acc:
+                    account_id = default_acc
+                    break
+        if not account_id:
+            account_id = get_acc_id(accounts[0])
+            save_user(user, default_account=account_id, connected_accounts=json.dumps(accounts))
+
+        file_type = user.get("pending_file_type")
+        tg_chat_id = user.get("pending_chat_id")
+        tg_msg_id = user.get("pending_message_id")
+
+        tmp_path, dl_err = await download_telegram_file(user, bool(user.get("anti_lag")))
+        if dl_err:
+            raise Exception(dl_err)
+
+        if active_uploads[uid].get("cancelled"):
+            raise Exception("Cancelled by user")
+
+        # মিডিয়া মেসেজ ডিলিট (ডাউনলোড শেষ হলে)
+        if tg_chat_id and tg_msg_id:
             try:
-                await context.bot.delete_message(chat_id=chat_id, message_id=msg_id)
+                await context.bot.delete_message(chat_id=tg_chat_id, message_id=tg_msg_id)
             except Exception:
                 pass
 
-        await status_msg.edit_text("⏳ Zernio-তে মিডিয়া আপলোড হচ্ছে...")
+        active_uploads[uid]["stage"] = "Publishing to TikTok"
+        active_uploads[uid]["percent"] = 0
 
         filename = f"upload.{'mp4' if file_type == 'video' else 'jpg'}"
         content_type = "video/mp4" if file_type == "video" else "image/jpeg"
 
-        media_url, media_err = zernio_upload_media(api_key, tmp_path, filename, content_type)
+        media_url, media_err = await asyncio.to_thread(
+            zernio_upload_media_threadsafe, api_key, tmp_path, filename, content_type, uid
+        )
         if media_err:
-            await status_msg.edit_text(f"❌ Media upload failed: {media_err}")
-            return
+            raise Exception(media_err)
+
+        if active_uploads[uid].get("cancelled"):
+            raise Exception("Cancelled by user")
+
+        active_uploads[uid]["stage"] = "Publishing to TikTok"
+        active_uploads[uid]["percent"] = 95
+
+        result, post_err = await asyncio.to_thread(
+            zernio_create_post, api_key, caption, media_url, account_id
+        )
+        if post_err:
+            raise Exception(post_err)
+
+        active_uploads[uid]["percent"] = 100
+        active_uploads[uid]["done"] = True
+
+        progress_task.cancel()
+        await status_msg.edit_text(
+            f"✅ Successfully posted to TikTok!\n\n"
+            f"📝 Caption: {caption if caption else '(empty)'}\n"
+            f"📱 Account: {get_acc_username(accounts[0])}\n\n"
+            "Use /start to open the menu.",
+            reply_markup=back_menu()
+        )
     except Exception as e:
-        await status_msg.edit_text(f"❌ File download failed: {e}")
-        return
+        active_uploads[uid]["done"] = True
+        progress_task.cancel()
+        err_msg = str(e)
+        if "Cancelled" in err_msg:
+            await status_msg.edit_text("❌ Upload cancelled.", reply_markup=back_menu())
+        else:
+            await status_msg.edit_text(f"❌ Upload failed: {err_msg}", reply_markup=back_menu())
     finally:
+        active_uploads.pop(uid, None)
         if tmp_path and os.path.exists(tmp_path):
             try:
                 os.remove(tmp_path)
             except Exception:
                 pass
 
-    await status_msg.edit_text("⏳ TikTok-এ পোস্ট তৈরি হচ্ছে...")
-
-    result, post_err = zernio_create_post(api_key, caption, media_url, account_id)
-    if post_err:
-        await status_msg.edit_text(f"❌ Post creation failed: {post_err}")
-        return
-
-    await status_msg.edit_text(
-        f"✅ Successfully posted to TikTok!\n\n"
-        f"📝 Caption: {caption if caption else '(empty)'}\n"
-        f"📱 Account: {get_acc_username(accounts[0])}",
-        reply_markup=back_menu()
-    )
-
-# ---------------- মিডিয়া ----------------
+# ---------------- মিডিয়া হ্যান্ডলার ----------------
 async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     user = get_user(uid, update.effective_user.first_name)
+    chat_id = update.effective_chat.id
 
     if not has_active_access(uid):
-        await delete_last_bot_msg(context, update.effective_chat.id, user)
+        await delete_last_bot_msg(context, chat_id, user)
         sent = await update.message.reply_text(
             f"❌ আপনার অ্যাক্সেস নেই।\n📞 যোগাযোগ করুন: {OWNER_USERNAME}",
             reply_markup=no_access_menu()
+        )
+        save_user(user, last_msg_id=sent.message_id)
+        return
+
+    if not user.get("api_key"):
+        await delete_last_bot_msg(context, chat_id, user)
+        sent = await update.message.reply_text(
+            "❌ Zernio API Key is not set. Set the API Key in API & Account, then upload the media again.",
+            reply_markup=no_api_menu()
         )
         save_user(user, last_msg_id=sent.message_id)
         return
@@ -955,29 +1083,37 @@ async def media_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         save_user(user, last_msg_id=sent.message_id)
         return
 
-    chat_id = update.effective_chat.id
     msg_id = update.message.message_id
+    attached_caption = (update.message.caption or "").strip()
 
-    # আগের বটের মেনু মেসেজ (যেমন Upload Video prompt) ডিলিট
     await delete_last_bot_msg(context, chat_id, user)
-
-    # মিডিয়া মেসেজ Telethon ডাউনলোডের জন্য রাখা হলো
     save_user(
         user,
         pending_file_id=file_id,
         pending_file_type=file_type,
         pending_chat_id=chat_id,
         pending_message_id=msg_id,
-        awaiting_caption=True
+        awaiting_caption=(not bool(attached_caption))
     )
 
-    sent = await update.message.chat.send_message(
-        "📝 Caption\n\nNow send the caption for this post.\nYou can also skip caption and publish directly.",
-        reply_markup=caption_menu()
-    )
-    save_user(user, last_msg_id=sent.message_id)
+    if attached_caption:
+        # ভিডিওর সাথে ক্যাপশন দেওয়া থাকলে সরাসরি আপলোড শুরু
+        status_msg = await context.bot.send_message(
+            chat_id=chat_id,
+            text=progress_text("Preparing...", 0),
+            reply_markup=upload_cancel_menu()
+        )
+        save_user(user, last_msg_id=status_msg.message_id)
+        await run_upload_flow(context, chat_id, user, caption=attached_caption, status_msg=status_msg)
+        save_user(user, pending_file_id=None, pending_file_type=None)
+    else:
+        sent = await update.message.chat.send_message(
+            "📝 Caption\n\nNow send the caption for this post.\nYou can also skip caption and publish directly.",
+            reply_markup=caption_menu()
+        )
+        save_user(user, last_msg_id=sent.message_id)
 
-# ---------------- মেসেজ ----------------
+# ---------------- টেক্সট হ্যান্ডলার ----------------
 async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
     uid = update.effective_user.id
     user = get_user(uid, update.effective_user.first_name)
@@ -988,6 +1124,7 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await context.bot.delete_message(chat_id=chat_id, message_id=update.message.message_id)
         except Exception:
             pass
+        await delete_last_bot_msg(context, chat_id, user)
         sent = await update.message.chat.send_message(
             f"❌ আপনার অ্যাক্সেস নেই।\n📞 যোগাযোগ করুন: {OWNER_USERNAME}",
             reply_markup=no_access_menu()
@@ -1004,7 +1141,6 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
         except Exception:
             pass
 
-        # আগের "Set API Key" মেসেজ ডিলিট
         await delete_last_bot_msg(context, chat_id, user)
 
         accounts, err = zernio_list_accounts(api_key)
@@ -1021,7 +1157,7 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             user = get_user(uid, update.effective_user.first_name)
             sent = await context.bot.send_message(
                 chat_id=chat_id,
-                text=f"✅ API Key সেভ হয়েছে!\n\n📱 Connected TikTok Accounts: {len(accounts)}",
+                text=f"✅ API key saved. Your sent message was deleted where Telegram permissions allowed it.\n\n📱 Connected TikTok Accounts: {len(accounts)}",
                 reply_markup=InlineKeyboardMarkup([
                     [InlineKeyboardButton("🔧 API & Account", callback_data="api_account", style="primary")],
                     [InlineKeyboardButton("🏠 Main Menu", callback_data="back_main", style="success")]
@@ -1049,21 +1185,23 @@ async def message_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
             save_user(user, last_msg_id=sent.message_id)
             return
 
-        # আগের Caption মেনু মেসেজ ডিলিট করে একটাই স্টেটাস মেসেজ বানানো
         await delete_last_bot_msg(context, chat_id, user)
-        status_msg = await context.bot.send_message(chat_id=chat_id, text="⏳ আপলোড হচ্ছে... অপেক্ষা করুন।")
+        status_msg = await context.bot.send_message(
+            chat_id=chat_id,
+            text=progress_text("Preparing...", 0),
+            reply_markup=upload_cancel_menu()
+        )
         save_user(user, last_msg_id=status_msg.message_id)
 
-        await perform_upload(update.message, user, caption=caption, context=context, status_msg=status_msg)
+        await run_upload_flow(context, chat_id, user, caption=caption, status_msg=status_msg)
         save_user(user, pending_file_id=None, pending_file_type=None)
         return
 
-    # অন্য যেকোনো টেক্সট
     try:
         await context.bot.delete_message(chat_id=chat_id, message_id=update.message.message_id)
     except Exception:
         pass
-    sent = await send_clean_message(
+    await send_clean_message(
         context, chat_id, user,
         "দয়া করে মেনু থেকে একটি অপশন সিলেক্ট করুন।",
         reply_markup=back_menu()
